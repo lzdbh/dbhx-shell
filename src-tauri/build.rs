@@ -51,6 +51,8 @@ fn main() {
                     "sftp_set_editing",
                     "sftp_download",
                     "sftp_upload",
+                    "sftp_stage_drag",
+                    "sftp_drag_cleanup",
                     "transfer_cancel",
                     "transfer_running",
                     "local_home",

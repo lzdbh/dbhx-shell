@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 
 import { CopyOutlined, DeleteOutlined, DownOutlined, EditOutlined, FolderAddOutlined, FolderOpenOutlined, FormOutlined, LinkOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
@@ -8,7 +8,7 @@ import type { HostInfo } from '@/lib/ipc/bindings'
 import { fileWindowApi } from '@/lib/ipc/client'
 import { openMenu } from '@/lib/contextMenu'
 import type { MenuPoint, MenuItem } from '@/lib/contextMenu'
-import { endHostDrag, writeHostDrag } from '@/lib/hostDrag'
+import { beginPointerDrag, cancelPointerDrag, dragGhost } from '@/lib/pointerDrag'
 import { UNGROUPED, useHostsStore } from '@/stores/hosts'
 import { useSessionsStore } from '@/stores/sessions'
 import HostFormModal from './HostFormModal.vue'
@@ -165,14 +165,18 @@ function hostIdOf(key: unknown): string | null {
   return raw.startsWith(HOST_PREFIX) ? raw.slice(HOST_PREFIX.length) : null
 }
 
-function onNodeDragstart(key: unknown, event: DragEvent): void {
+function onNodePointerDown(key: unknown, event: PointerEvent): void {
   const id = hostIdOf(key)
-  if (id === null) {
-    event.preventDefault()
-    return
-  }
-  writeHostDrag(event, id)
+  if (id === null || event.button !== 0) return
+  if (event.target instanceof Element && event.target.closest('input, button, textarea, select, a') !== null) return
+  const label = event.currentTarget instanceof HTMLElement ? (event.currentTarget.textContent ?? id).trim() : id
+  beginPointerDrag(event, {
+    data: { hostId: id },
+    ghost: () => dragGhost(label),
+  })
 }
+
+onBeforeUnmount(cancelPointerDrag)
 
 /** 新建/重命名分组的小对话框。`from` 非空表示改名，空表示新建。 */
 const groupDialog = reactive<{ open: boolean, from: string | null, name: string }>({ open: false, from: null, name: '' })
@@ -378,18 +382,16 @@ onMounted(() => void hosts.refresh())
           @expand="onExpand"
           @select="keys => selectedKey = (keys[0] ?? null) as string | null"
         >
-          <!-- 自己画标题只为三件事：`@dblclick` 直接拨号、`draggable` 拖去宫格、
+          <!-- 自己画标题只为三件事：`@dblclick` 直接拨号、指针拖去宫格、
                以及把原生标题挂成 tooltip。`a-tree` 既没有双击事件也没有拖拽属性。 -->
           <template #title="node">
             <span
               class="node"
               :class="{ leaf: hostIdOf(node.key) !== null }"
               :title="String(node.tip ?? node.title ?? '')"
-              :draggable="hostIdOf(node.key) !== null ? 'true' : 'false'"
               @dblclick.stop="onNodeDoubleClick(node.key)"
               @contextmenu.prevent.stop="onNodeContext(node.key, $event)"
-              @dragstart="onNodeDragstart(node.key, $event)"
-              @dragend="endHostDrag()"
+              @pointerdown="onNodePointerDown(node.key, $event)"
             >
               <!-- 只有主机行挂系统图标：分组不是某台机器，给它画个机型是假信息 -->
               <OsIcon v-if="hostIdOf(node.key) !== null" :os="node.os" />

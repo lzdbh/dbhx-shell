@@ -59,6 +59,8 @@ export const commands = {
 	sftpSetEditing: (connection: number, editing: boolean) => typedError<SftpFollowed, IpcError>(__TAURI_INVOKE("plugin:dbhx|sftp_set_editing", { connection, editing })),
 	sftpDownload: (connection: number, targets: string[], localDir: string, policy: "ask" | "overwrite" | "skip" | "rename" | null) => typedError<number, IpcError>(__TAURI_INVOKE("plugin:dbhx|sftp_download", { connection, targets, localDir, policy })),
 	sftpUpload: (connection: number, localPaths: string[], remoteDir: string | null, policy: "ask" | "overwrite" | "skip" | "rename" | null) => typedError<number, IpcError>(__TAURI_INVOKE("plugin:dbhx|sftp_upload", { connection, localPaths, remoteDir, policy })),
+	sftpStageDrag: (connection: number, targets: string[], id: number) => typedError<StagedDrag, IpcError>(__TAURI_INVOKE("plugin:dbhx|sftp_stage_drag", { connection, targets, id })),
+	sftpDragCleanup: (id: number) => typedError<null, IpcError>(__TAURI_INVOKE("plugin:dbhx|sftp_drag_cleanup", { id })),
 	transferCancel: (batch: number) => typedError<null, IpcError>(__TAURI_INVOKE("plugin:dbhx|transfer_cancel", { batch })),
 	transferRunning: () => typedError<BatchInfo[], IpcError>(__TAURI_INVOKE("plugin:dbhx|transfer_running")),
 	localHome: () => typedError<string, IpcError>(__TAURI_INVOKE("plugin:dbhx|local_home")),
@@ -564,6 +566,12 @@ export type SftpFollowed = {
 	/**  `None` 表示没有导航，`hold` 说明为什么 */
 	listing: DirListing | null,
 	hold: FollowHold | null,
+};
+
+export type StagedDrag = {
+	id: number,
+	paths: string[],
+	icon: string,
 };
 
 /**  一次同步跑到了哪一步。设置面板拿它决定念哪句话。 */

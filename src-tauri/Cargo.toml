@@ -15,6 +15,7 @@ tauri-build.workspace = true
 [dependencies]
 dbhx-ipc.workspace = true
 tauri.workspace = true
+tauri-plugin-drag = "=2.1.1"
 tracing-subscriber.workspace = true
 
 [lints]

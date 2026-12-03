@@ -6,6 +6,7 @@ import { Modal, message } from 'ant-design-vue'
 
 import { useMacFullscreen } from '@/lib/fullscreen'
 import { startEventBridge } from '@/lib/ipc/bus'
+import { useOsDropListener } from '@/lib/osDrop'
 import { isMac } from '@/lib/platform'
 import { lastSyncAgo, summarize } from '@/lib/syncSummary'
 import { applyFontSizeAll, applyTheme, focusTerminal, setHighlightRules } from '@/lib/terminal/registry'
@@ -41,6 +42,8 @@ const settings = useSettingsStore()
 const sync = useSyncStore()
 const themeStore = useThemeStore()
 const transfers = useTransfersStore()
+
+useOsDropListener()
 
 // macOS 用原生红绿灯（那颗绿的即全屏），自绘窗控整组藏掉，工具栏左侧让出灯位。
 // 见 tauri.macos.conf.json 与 FileManager.vue 的同名判断。

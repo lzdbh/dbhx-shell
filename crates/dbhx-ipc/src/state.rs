@@ -49,6 +49,12 @@ struct LiveBatch {
     connection: u32,
 }
 
+/// 系统拖出暂存批次的状态：准备中可取消，就绪后由清理命令直接删目录。
+pub enum DragStage {
+    Running(dbhx_sftp::Cancel),
+    Ready,
+}
+
 /// 用户对后端主动询问的回答。
 ///
 /// `Secret` 承载口令：它刻意不 `Debug` 出正文（见手写 `Debug`），也不进任何事件载荷。
@@ -325,6 +331,8 @@ pub struct Core {
     /// 转发 watch 任务拿不到 `&Arc<Core>`，装配时把弱引用放这里。
     weak: OnceLock<Weak<Core>>,
     batches: Mutex<HashMap<BatchId, LiveBatch>>,
+    /// 系统拖出前的暂存批次。释放鼠标时由命令层取消，成功后由拖拽回调清理。
+    pub(crate) drag_stages: Mutex<HashMap<u64, DragStage>>,
     /// 正在记录日志的会话。写只在 hub 那一个读者里顺路发生，命令层负责开与关。
     pub logs: crate::logsink::LogRegistry,
     /// 传输进度汇聚队列的发送端，交给 `Engine::start`
@@ -455,6 +463,7 @@ impl Core {
             tunnels: Mutex::new(HashMap::new()),
             weak: OnceLock::new(),
             batches: Mutex::new(HashMap::new()),
+            drag_stages: Mutex::new(HashMap::new()),
             logs: crate::logsink::LogRegistry::default(),
             progress: progress_tx,
         });

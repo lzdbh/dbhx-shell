@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 
 import {
   ArrowUpOutlined,
@@ -22,8 +22,10 @@ import { iconOf, typeName } from '../lib/fileType'
 import { formatSize, formatTime } from '../lib/format'
 import { openMenu } from '../lib/contextMenu'
 import type { MenuItem, MenuPoint } from '../lib/contextMenu'
-import { currentDrag, dropTargetOf, endDrag, writeDrag } from '../lib/fileDrag'
-import type { PaneSide } from '../lib/fileDrag'
+import { isDragPayload } from '../lib/fileDrag'
+import type { DragPayload, PaneSide } from '../lib/fileDrag'
+import { useOsDropZone } from '../lib/osDrop'
+import { beginPointerDrag, cancelPointerDrag, dragGhost, registerPointerDropTarget } from '../lib/pointerDrag'
 import FileIcon from './FileIcon.vue'
 
 /**
@@ -66,6 +68,11 @@ const emit = defineEmits<{
   (e: 'transfer', entries: FileEntry[]): void
   /** 对侧拖过来的这批路径，落到这一栏。 */
   (e: 'drop', paths: string[]): void
+  /** 操作系统拖入的文件路径。 */
+  (e: 'osDrop', paths: string[]): void
+  /** 远端行开始拖出：先暂存到本机，再接管为系统拖拽。 */
+  (e: 'dragOut', entries: FileEntry[]): void
+  (e: 'dragCancel'): void
   /** 关掉那条错误提示（用户看完就知道了，不需要它一直占着位置）。 */
   (e: 'dismiss'): void
   /** 正在填名字：远端栏要据此压住目录跟随，否则用户敲一半面板就跳走了。 */
@@ -278,49 +285,54 @@ function onBlankContextmenu(event: MouseEvent): void {
 
 /* ── 跨栏拖拽 ───────────────────────────────────────────── */
 
+const list = ref<HTMLElement | null>(null)
 const dropping = ref(false)
+const osHover = useOsDropZone(list, {
+  enabled: () => props.enabled && props.canTransfer,
+  onDrop: paths => emit('osDrop', paths),
+})
 
-function onRowDragstart(entry: FileEntry, index: number, event: DragEvent): void {
-  if (!props.enabled) return
-  if (!props.selected.includes(entry.path)) {
-    emit('update:selected', [entry.path])
-    anchor.value = index
-  }
-  const targets = targetsFor(entry)
-  writeDrag(event, { side: props.side, paths: targets.map(t => t.path) })
-}
+let stopPointerTarget: (() => void) | null = null
 
-/**
- * 只有「对面拖过来的」才接。
- *
- * `dragover` 阶段浏览器不给读载荷内容（安全限制），所以来源栏取自模块里那份快照。
- */
-function onDragover(event: DragEvent): void {
-  const payload = dropTargetOf(currentDrag(), props.side)
-  if (payload === null || !props.canTransfer) return
-  event.preventDefault()
-  if (event.dataTransfer !== null) event.dataTransfer.dropEffect = 'copy'
-  dropping.value = true
-}
+onMounted(() => {
+  const element = list.value
+  if (element === null) return
+  stopPointerTarget = registerPointerDropTarget({
+    element,
+    accepts: data => isDragPayload(data) && data.side !== props.side && props.canTransfer,
+    onOver: () => { dropping.value = true },
+    onLeave: () => { dropping.value = false },
+    onDrop: data => {
+      if (isDragPayload(data)) emit('drop', data.paths)
+    },
+  })
+})
 
-function onDrop(event: DragEvent): void {
-  dropping.value = false
-  const payload = dropTargetOf(currentDrag(), props.side)
-  endDrag()
-  if (payload === null || !props.canTransfer) return
-  event.preventDefault()
-  emit('drop', payload.paths)
-}
+onBeforeUnmount(() => {
+  stopPointerTarget?.()
+  cancelPointerDrag()
+})
 
-/**
- * 拖拽收尾。
- *
- * 没落到任何一栏上（松在窗口外、松在本栏里）时浏览器不会替我们清快照，而下一轮
- * `dragover` 判的就是这份快照——留着它，之后鼠标划过对侧就会凭空亮起来。
- */
-function onDragend(): void {
-  endDrag()
-  dropping.value = false
+function onRowPointerDown(entry: FileEntry, index: number, event: PointerEvent): void {
+  if (event.button !== 0 || !props.enabled || !props.canTransfer) return
+  if (event.target instanceof Element && event.target.closest('input, button, textarea, select, a') !== null) return
+  const alreadySelected = props.selected.includes(entry.path)
+  const entries = alreadySelected ? selectedEntries.value : [entry]
+  const payload: DragPayload = { side: props.side, paths: entries.map(item => item.path) }
+  beginPointerDrag(event, {
+    data: payload,
+    ghost: () => dragGhost(entries.length === 1 ? entries[0].name : `${entries.length} 项`),
+    onStart: () => {
+      if (!alreadySelected) {
+        emit('update:selected', [entry.path])
+        anchor.value = index
+      }
+      if (props.side === 'remote') emit('dragOut', entries)
+    },
+    onEnd: () => {
+      if (props.side === 'remote') emit('dragCancel')
+    },
+  })
 }
 
 /* ── 地址栏 ─────────────────────────────────────────────── */
@@ -494,14 +506,13 @@ function onRemoveCancel(): void {
     <a-alert v-if="error" :message="error" type="error" show-icon closable @close="emit('dismiss')" />
 
     <div
+      ref="list"
       class="list"
       tabindex="0"
-      :class="{ loading, dropping }"
+      :class="{ loading, dropping: dropping || osHover }"
+      data-os-drop-zone="file"
       @keydown="onKeydown"
       @contextmenu.self.prevent="onBlankContextmenu"
-      @dragover="onDragover"
-      @dragleave="dropping = false"
-      @drop="onDrop"
     >
       <div class="head">
         <button class="h name" :class="{ on: sort.key === 'name' }" @click="toggleSort('name')">名称<i>{{ sort.key === 'name' && sort.dir < 0 ? '▾' : '▴' }}</i></button>
@@ -536,13 +547,11 @@ function onRemoveCancel(): void {
         :key="entry.path"
         class="row"
         :class="{ sel: selected.includes(entry.path) }"
-        :draggable="enabled ? 'true' : 'false'"
         :title="entry.path"
         @click="(event: MouseEvent) => pick(index, event)"
         @dblclick="emit('open', entry)"
         @contextmenu.prevent.stop="onRowContextmenu(entry, index, $event)"
-        @dragstart="onRowDragstart(entry, index, $event)"
-        @dragend="onDragend"
+        @pointerdown="onRowPointerDown(entry, index, $event)"
       >
         <span class="c name">
           <FileIcon :icon="iconOf(entry.name, entry.kind)" />

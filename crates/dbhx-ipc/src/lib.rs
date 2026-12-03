@@ -84,6 +84,8 @@ pub const COMMAND_NAMES: &[&str] = &[
     "sftp_set_editing",
     "sftp_download",
     "sftp_upload",
+    "sftp_stage_drag",
+    "sftp_drag_cleanup",
     "transfer_cancel",
     "transfer_running",
     "local_home",
@@ -163,6 +165,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::sftp::sftp_set_editing,
             commands::transfer::sftp_download,
             commands::transfer::sftp_upload,
+            commands::transfer::sftp_stage_drag,
+            commands::transfer::sftp_drag_cleanup,
             commands::transfer::transfer_cancel,
             commands::transfer::transfer_running,
             commands::local::local_home,
@@ -223,6 +227,7 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                 .path()
                 .app_data_dir()
                 .map_err(|e| format!("无法解析应用数据目录：{e}"))?;
+            commands::transfer::cleanup_stale_drag_stages(&dir);
             let (tx, rx) = mpsc::channel::<events::BusEvent>(state::BUS_QUEUE);
             let core = state::Core::production(dir, tx)
                 .map_err(|e| format!("命令层装配失败：{}", e.message))?;

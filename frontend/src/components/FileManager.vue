@@ -4,9 +4,12 @@ import { message as antdMessage } from 'ant-design-vue'
 
 import type { FileEntry } from '@/lib/ipc/bindings'
 import { useMacFullscreen } from '@/lib/fullscreen'
-import { localApi } from '@/lib/ipc/client'
+import { localApi, sftpApi } from '@/lib/ipc/client'
 import { startEventBridge } from '@/lib/ipc/bus'
+import { startNativeDrag } from '@/lib/nativeDrag'
+import { finishPointerDrag, pointerDragActive, pointerDragOverTarget, setPointerDragLabel } from '@/lib/pointerDrag'
 import { localJoin, localParent, parentPath } from '@/lib/format'
+import { useOsDropListener } from '@/lib/osDrop'
 import { isMac } from '@/lib/platform'
 import { antdTheme } from '@/styles/antd'
 import { useFilesStore } from '@/stores/files'
@@ -24,6 +27,8 @@ const files = useFilesStore()
 const hosts = useHostsStore()
 const themeStore = useThemeStore()
 const transfers = useTransfersStore()
+
+useOsDropListener()
 
 // 与主窗口同一套：macOS 用原生红绿灯，自绘窗控藏掉、工具栏左侧让出灯位。
 // 窗口那边的配置在 local.rs 的 with_platform_chrome。
@@ -323,6 +328,67 @@ function transferFromRemote(entries: FileEntry[]): void {
   void downloadPaths(entries.map(e => e.path))
 }
 
+function onLocalOsDrop(): void {
+  messageApi.info('这些文件已经在本机；拖到远端栏即可上传')
+}
+
+/* ── 远端拖出到系统 ────────────────────────────────────── */
+
+let dragStageId: number | null = null
+let dragStageReady = false
+let dragGeneration = 0
+
+function nextDragStageId(): number {
+  return Date.now() * 1024 + Math.floor(Math.random() * 1024)
+}
+
+async function cleanupDragStage(id: number): Promise<void> {
+  await sftpApi.dragCleanup(id).catch(() => undefined)
+}
+
+async function startDragOut(entries: FileEntry[]): Promise<void> {
+  const connection = conn.value
+  if (connection === null || entries.length === 0) return
+  const id = nextDragStageId()
+  const generation = ++dragGeneration
+  dragStageId = id
+  dragStageReady = false
+  setPointerDragLabel('正在准备拖出，请按住鼠标…')
+  try {
+    const staged = await sftpApi.stageDrag(connection, entries.map(entry => entry.path), id)
+    if (generation !== dragGeneration || dragStageId !== id) {
+      await cleanupDragStage(id)
+      return
+    }
+    if (!pointerDragActive() || pointerDragOverTarget()) {
+      dragStageId = null
+      await cleanupDragStage(id)
+      return
+    }
+    dragStageReady = true
+    setPointerDragLabel(`正在拖出 ${staged.paths.length} 项…`)
+    finishPointerDrag()
+    await startNativeDrag(staged.paths, staged.icon)
+  }
+  catch (err) {
+    if (generation === dragGeneration) remoteError.value = message(err)
+  }
+  finally {
+    await cleanupDragStage(id)
+    if (dragStageId === id) dragStageId = null
+  }
+}
+
+function cancelDragOut(): void {
+  const id = dragStageId
+  if (id === null) return
+  const ready = dragStageReady
+  if (ready) return
+  dragStageId = null
+  dragGeneration++
+  if (!ready) void cleanupDragStage(id)
+}
+
 async function refreshWhenBatchEnds(job: () => Promise<void>): Promise<void> {
   if (transfers.runningBatches.length === 0) await job()
   else pendingRefresh.value = job
@@ -358,6 +424,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  cancelDragOut()
   stopWatch?.()
   stopBridge?.()
   // close 里会把这台主机的编辑往返一起收掉：窗口没了还留一个轮询在改远端文件是不能接受的。
@@ -410,6 +477,7 @@ onBeforeUnmount(() => {
           @open="localOpen"
           @transfer="transferFromLocal"
           @drop="paths => void downloadPaths(paths)"
+          @os-drop="onLocalOsDrop"
           @dismiss="local.error = null"
         >
           <template #tools>
@@ -449,6 +517,9 @@ onBeforeUnmount(() => {
           @open="remoteOpen"
           @transfer="transferFromRemote"
           @drop="paths => void uploadPaths(paths)"
+          @os-drop="paths => void uploadPaths(paths)"
+          @drag-out="entries => void startDragOut(entries)"
+          @drag-cancel="cancelDragOut"
           @editing="remoteEditing"
           @dismiss="remoteError = null"
         >

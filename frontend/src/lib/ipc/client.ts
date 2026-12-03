@@ -145,6 +145,9 @@ export const sftpApi = {
     unwrap(commands.sftpDownload(connection, targets, localDir, null)),
   upload: (connection: number, localPaths: string[], remoteDir: string | null) =>
     unwrap(commands.sftpUpload(connection, localPaths, remoteDir, null)),
+  stageDrag: (connection: number, targets: string[], id: number) =>
+    unwrap(commands.sftpStageDrag(connection, targets, id)),
+  dragCleanup: (id: number) => unwrap(commands.sftpDragCleanup(id)),
 }
 
 export const transferApi = {

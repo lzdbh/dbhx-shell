@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 
 import { CloseCircleOutlined, CloseOutlined, ControlOutlined, FolderOpenOutlined, ForwardOutlined, PlusOutlined, PushpinFilled, PushpinOutlined, SyncOutlined, VideoCameraOutlined } from '@ant-design/icons-vue'
@@ -7,6 +7,7 @@ import { CloseCircleOutlined, CloseOutlined, ControlOutlined, FolderOpenOutlined
 import { fileWindowApi } from '@/lib/ipc/client'
 import { openMenu } from '@/lib/contextMenu'
 import type { MenuItem, MenuPoint } from '@/lib/contextMenu'
+import { beginPointerDrag, cancelPointerDrag, dragGhost } from '@/lib/pointerDrag'
 import { useLayoutStore } from '@/stores/layout'
 import { useQuickStore } from '@/stores/quick'
 import { useSessionsStore } from '@/stores/sessions'
@@ -17,21 +18,37 @@ const layout = useLayoutStore()
 const quick = useQuickStore()
 const [messageApi, holder] = message.useMessage()
 
-/** 拖动标签重排。拖拽期间用本地变量记住起点，drop 时交给 store。 */
-const dragFrom = ref<number | null>(null)
-function onTabDragStart(index: number, event: DragEvent): void {
-  dragFrom.value = index
-  event.dataTransfer?.setData('text/plain', String(index))
+/** 拖动标签重排。 */
+const overTab = ref<number | null>(null)
+
+function onTabPointerDown(index: number, event: PointerEvent): void {
+  if (event.button !== 0) return
+  if (event.target instanceof Element && event.target.closest('button, input, textarea, select, a') !== null) return
+  const label = sessions.tabs[index]?.label ?? ''
+  beginPointerDrag(event, {
+    data: index,
+    ghost: () => dragGhost(label),
+    targetAt: (x, y) => {
+      const element = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-tab-index]')
+      if (element === null || element === undefined) return null
+      const target = Number(element.dataset.tabIndex)
+      if (!Number.isInteger(target)) return null
+      return {
+        element,
+        accepts: data => typeof data === 'number',
+        onOver: () => { overTab.value = target },
+        onLeave: () => {
+          if (overTab.value === target) overTab.value = null
+        },
+        onDrop: data => {
+          if (typeof data === 'number') sessions.moveTab(data, target)
+        },
+      }
+    },
+  })
 }
-function onTabDragOver(event: DragEvent): void {
-  event.preventDefault()
-}
-function onTabDrop(index: number, event: DragEvent): void {
-  event.preventDefault()
-  const raw = dragFrom.value ?? Number(event.dataTransfer?.getData('text/plain'))
-  dragFrom.value = null
-  if (Number.isInteger(raw)) sessions.moveTab(raw, index)
-}
+
+onBeforeUnmount(cancelPointerDrag)
 
 /** 当前 tab。模板里不能把 `number | null` 收窄，所以在脚本里算好。 */
 const activeTab = computed(() => (sessions.activeId === null ? undefined : sessions.tab(sessions.activeId)))
@@ -161,11 +178,9 @@ watch(() => sessions.logNotice, (text) => {
         v-for="(tab, index) in sessions.tabs"
         :key="tab.id"
         class="tab"
-        :class="{ active: tab.id === sessions.activeId }"
-        draggable="true"
-        @dragstart="onTabDragStart(index, $event)"
-        @dragover="onTabDragOver"
-        @drop="onTabDrop(index, $event)"
+        :class="{ active: tab.id === sessions.activeId, 'drag-over': overTab === index }"
+        :data-tab-index="index"
+        @pointerdown="onTabPointerDown(index, $event)"
         @click="sessions.activate(tab.id)"
         @contextmenu.prevent.stop="openTabMenu({ x: $event.clientX, y: $event.clientY }, tab)"
       >
@@ -282,6 +297,10 @@ watch(() => sessions.logNotice, (text) => {
 .tab:hover {
   background: var(--bg-hover);
   color: var(--text-1);
+}
+
+.tab.drag-over {
+  box-shadow: inset 0 0 0 2px var(--accent-soft);
 }
 
 /* 当前标签：底色用终端那一格的表面，顶部压一条主色，和旁边「没在看」的标签一眼分开。

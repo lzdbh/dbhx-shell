@@ -35,3 +35,29 @@ body {
   background: var(--bg-app);
   color: var(--text-1);
 }
+
+.pointer-dragging,
+.pointer-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+.pointer-drag-ghost {
+  position: fixed;
+  z-index: 9999;
+  max-width: 280px;
+  padding: 5px 9px;
+  overflow: hidden;
+  color: var(--text-1);
+  font-size: 12px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  background: var(--bg-raised);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 22%);
+  opacity: 0.92;
+  transform: translate(-50%, -50%);
+}

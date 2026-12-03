@@ -16,7 +16,7 @@ use dbhx_model::{ConflictPolicy, ErrorCode, IpcError, TransferKind};
 use dbhx_sftp::{expand_local, expand_remote_paths, path, Plan, SftpClient, SftpCopier, Task};
 
 use crate::events::{BusEvent, TransferConflict};
-use crate::state::{Core, UserAnswer};
+use crate::state::{Core, DragStage, UserAnswer};
 
 /// 下载：远端勾选的若干项 → 本机目录。相对路径按面板当前目录解析。
 pub async fn download_impl(
@@ -91,6 +91,192 @@ pub async fn upload_impl(
     )
     .await?;
     start(core, connection, plan, TransferKind::Upload)
+}
+
+const DRAG_STAGE_DIR: &str = "drag-staging";
+const DRAG_ICON: &[u8] = include_bytes!("../../../../src-tauri/icons/32x32.png");
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+pub struct StagedDrag {
+    pub id: u64,
+    pub paths: Vec<String>,
+    pub icon: String,
+}
+
+fn stage_dir(core: &Core, id: u64) -> PathBuf {
+    core.dir.join(DRAG_STAGE_DIR).join(id.to_string())
+}
+
+/// 进程启动时不会再有上一轮拖拽，整棵暂存树都可以清掉。
+pub fn cleanup_stale_drag_stages(dir: &Path) {
+    let root = dir.join(DRAG_STAGE_DIR);
+    if let Err(e) = std::fs::remove_dir_all(&root) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(path = %root.display(), ?e, "清理系统拖出缓存失败");
+        }
+    }
+}
+
+/// 为系统拖出准备真实文件。`id` 由前端事先分配，才能在下载尚未完成时取消。
+pub async fn stage_drag_impl(
+    core: &Arc<Core>,
+    connection: u32,
+    targets: Vec<String>,
+    id: u64,
+) -> Result<StagedDrag, IpcError> {
+    core.require_unlocked()?;
+    if targets.is_empty() {
+        return Err(nothing_selected());
+    }
+    if id == 0 {
+        return Err(IpcError::new(
+            ErrorCode::InvalidInput,
+            "拖出批次编号无效",
+            false,
+        ));
+    }
+    let cancel = dbhx_sftp::Cancel::new();
+    {
+        let mut stages = core.drag_stages.lock().unwrap_or_else(|p| p.into_inner());
+        if stages.contains_key(&id) {
+            return Err(IpcError::new(
+                ErrorCode::AlreadyExists,
+                "拖出批次编号已被占用",
+                false,
+            ));
+        }
+        stages.insert(id, DragStage::Running(cancel.clone()));
+    }
+
+    let result = prepare_drag(core, connection, targets, id, &cancel).await;
+    if result.is_err() {
+        core.drag_stages
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&id);
+        let _ = std::fs::remove_dir_all(stage_dir(core, id));
+    }
+    result
+}
+
+async fn prepare_drag(
+    core: &Arc<Core>,
+    connection: u32,
+    targets: Vec<String>,
+    id: u64,
+    cancel: &dbhx_sftp::Cancel,
+) -> Result<StagedDrag, IpcError> {
+    let shown = panel_shown(core, connection)?;
+    let remotes: Vec<String> = targets
+        .iter()
+        .map(|target| {
+            if path::is_absolute(target) {
+                target.clone()
+            } else {
+                path::join(&shown, target)
+            }
+        })
+        .collect();
+    let lister = core.panel_lister(connection)?;
+    let client = core.panel_client(connection)?;
+    let dir = stage_dir(core, id);
+    let items = dir.join("items");
+    std::fs::create_dir_all(&items)
+        .map_err(|e| IpcError::new(ErrorCode::Io, format!("无法创建拖出缓存目录：{e}"), true))?;
+    std::fs::write(dir.join("drag-icon.png"), DRAG_ICON)
+        .map_err(|e| IpcError::new(ErrorCode::Io, format!("无法写入拖出预览图标：{e}"), true))?;
+
+    let plan = expand_remote_paths(&lister, &remotes, &items).await?;
+    if plan.is_empty() {
+        return Err(IpcError::new(
+            ErrorCode::InvalidInput,
+            "没有可拖出的内容：符号链接与特殊文件不传输",
+            false,
+        ));
+    }
+    let copier = Arc::new(SftpCopier::new(
+        client.session(),
+        dbhx_model::TransferKind::Download,
+        core.engine.options().chunk_size,
+    ));
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let batch = core.engine.start(copier, plan, tx);
+    let report = batch.joined().await?;
+    if report.cancelled > 0 || cancel.is_cancelled() {
+        return Err(IpcError::new(ErrorCode::Cancelled, "已取消拖出准备", false));
+    }
+    if report.failed > 0 {
+        return Err(IpcError::new(
+            ErrorCode::Io,
+            format!("拖出准备失败：{} 个文件未能下载", report.failed),
+            true,
+        ));
+    }
+
+    let mut paths = Vec::new();
+    for remote in remotes {
+        let normalized = path::normalize(&remote);
+        let name = path::basename(&normalized)
+            .ok_or_else(|| IpcError::new(ErrorCode::InvalidInput, "无法解析拖出文件名", false))?;
+        let local = items.join(name);
+        if !local.exists() {
+            return Err(IpcError::new(
+                ErrorCode::NotFound,
+                format!("拖出内容不存在：{name}"),
+                false,
+            ));
+        }
+        let absolute = std::path::absolute(&local)
+            .map_err(|e| IpcError::new(ErrorCode::Io, format!("无法解析拖出路径：{e}"), true))?;
+        paths.push(absolute.display().to_string());
+    }
+    let icon = std::path::absolute(dir.join("drag-icon.png"))
+        .map_err(|e| IpcError::new(ErrorCode::Io, format!("无法解析拖出图标：{e}"), true))?;
+    let staged = StagedDrag {
+        id,
+        paths,
+        icon: icon.display().to_string(),
+    };
+    let mut stages = core.drag_stages.lock().unwrap_or_else(|p| p.into_inner());
+    match stages.get_mut(&id) {
+        Some(stage @ DragStage::Running(_)) => *stage = DragStage::Ready,
+        _ => return Err(IpcError::new(ErrorCode::Cancelled, "已取消拖出准备", false)),
+    }
+    Ok(staged)
+}
+
+/// 取消尚在准备的批次，或删除已经就绪、拖拽已结束的缓存。
+pub async fn drag_cleanup_impl(core: &Core, id: u64) -> Result<(), IpcError> {
+    if id == 0 {
+        return Err(IpcError::new(
+            ErrorCode::InvalidInput,
+            "拖出批次编号无效",
+            false,
+        ));
+    }
+    let stage = core
+        .drag_stages
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&id);
+    match stage {
+        Some(DragStage::Running(cancel)) => {
+            cancel.cancel();
+            return Ok(());
+        }
+        Some(DragStage::Ready) => {}
+        None => {}
+    }
+    match std::fs::remove_dir_all(stage_dir(core, id)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(IpcError::new(
+            ErrorCode::Io,
+            format!("清理拖出缓存失败：{e}"),
+            true,
+        )),
+    }
 }
 
 /// 取消一批。已经在途的分块会在下一次边界停；排队中的条目直接不再起跑。
@@ -322,6 +508,23 @@ pub async fn sftp_upload(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn sftp_stage_drag(
+    core: State<'_>,
+    connection: u32,
+    targets: Vec<String>,
+    id: u64,
+) -> Result<StagedDrag, IpcError> {
+    stage_drag_impl(&core, connection, targets, id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn sftp_drag_cleanup(core: State<'_>, id: u64) -> Result<(), IpcError> {
+    drag_cleanup_impl(&core, id).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn transfer_cancel(core: State<'_>, batch: u32) -> Result<(), IpcError> {
     cancel_impl(&core, batch)
 }
@@ -430,6 +633,61 @@ mod tests {
         assert_eq!(plan.tasks.len(), 1);
         assert_eq!(plan.tasks[0].remote, "/srv/b");
         assert_eq!(plan.total_bytes, 20, "总量必须按剩下的任务重算");
+    }
+
+    #[tokio::test]
+    async fn staging_without_a_panel_cleans_up_and_refuses_the_drag() {
+        let (core, _rx) = crate::state::tests_harness("drag-nopanel", crate::state::fake_dialer());
+        let err = stage_drag_impl(&core, 42, vec!["/logs".into()], 77)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+        assert!(!stage_dir(&core, 77).exists());
+        assert!(core.drag_stages.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cleaning_an_unknown_stage_is_idempotent() {
+        let (core, _rx) = crate::state::tests_harness("drag-clean", crate::state::fake_dialer());
+        drag_cleanup_impl(&core, 99).await.unwrap();
+        drag_cleanup_impl(&core, 99).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cleaning_a_running_stage_cancels_preparation() {
+        let (core, _rx) = crate::state::tests_harness("drag-running", crate::state::fake_dialer());
+        let cancel = dbhx_sftp::Cancel::new();
+        core.drag_stages
+            .lock()
+            .unwrap()
+            .insert(79, DragStage::Running(cancel.clone()));
+        drag_cleanup_impl(&core, 79).await.unwrap();
+        assert!(cancel.is_cancelled());
+        assert!(core.drag_stages.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cleaning_a_ready_stage_removes_its_directory() {
+        let (core, _rx) = crate::state::tests_harness("drag-ready", crate::state::fake_dialer());
+        std::fs::create_dir_all(stage_dir(&core, 78)).unwrap();
+        core.drag_stages
+            .lock()
+            .unwrap()
+            .insert(78, DragStage::Ready);
+        drag_cleanup_impl(&core, 78).await.unwrap();
+        assert!(!stage_dir(&core, 78).exists());
+        assert!(core.drag_stages.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn stale_stage_directories_are_removed_on_startup() {
+        let dir = std::env::temp_dir().join(format!("dbhx-drag-stale-{}", std::process::id()));
+        let stale = dir.join(DRAG_STAGE_DIR).join("12");
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join("partial"), b"x").unwrap();
+        cleanup_stale_drag_stages(&dir);
+        assert!(!dir.join(DRAG_STAGE_DIR).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

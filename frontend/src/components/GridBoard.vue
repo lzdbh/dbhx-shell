@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { message } from 'ant-design-vue'
 
 import { CloseOutlined } from '@ant-design/icons-vue'
 
 import TerminalPane from './TerminalPane.vue'
-import { currentHostDrag, endHostDrag } from '@/lib/hostDrag'
+import { isHostDragPayload } from '@/lib/hostDrag'
+import { registerPointerDropTarget } from '@/lib/pointerDrag'
 import { focusTerminal } from '@/lib/terminal/registry'
 import { columnsOf, useLayoutStore } from '@/stores/layout'
 import { useSessionsStore } from '@/stores/sessions'
@@ -30,6 +31,29 @@ const [messageApi, holder] = message.useMessage()
 const columns = computed(() => `repeat(${columnsOf(layout.gridSize)}, minmax(0, 1fr))`)
 /** 此刻鼠标悬在哪一格等着放开；-1 表示没有。 */
 const over = ref(-1)
+const targetCleanups: Array<(() => void) | null> = []
+
+function setCellRef(index: number, element: unknown): void {
+  targetCleanups[index]?.()
+  targetCleanups[index] = null
+  if (!(element instanceof HTMLElement)) return
+  targetCleanups[index] = registerPointerDropTarget({
+    element,
+    accepts: data => isHostDragPayload(data),
+    onOver: () => { over.value = index },
+    onLeave: () => {
+      if (over.value === index) over.value = -1
+    },
+    onDrop: data => {
+      if (isHostDragPayload(data)) void dropOn(index, data.hostId)
+    },
+  })
+}
+
+onBeforeUnmount(() => {
+  for (const cleanup of targetCleanups) cleanup?.()
+  targetCleanups.length = 0
+})
 
 function focusIt(index: number): void {
   layout.focusOnCell(index)
@@ -56,26 +80,12 @@ async function openLocalIn(index: number): Promise<void> {
  * 拨号失败不把格子改成空：这一格原来是别的会话，失败的原因多半是口令错了或机器不通，
  * 把用户原来那个好好的终端擦掉才是最大的伤害。
  */
-async function dropOn(index: number, event: DragEvent): Promise<void> {
-  const hostId = currentHostDrag()
-  endHostDrag()
+async function dropOn(index: number, hostId: string): Promise<void> {
   over.value = -1
-  if (hostId === null) return
-  event.preventDefault()
   layout.focusOnCell(index)
   const result = await sessions.openRemote(hostId)
   if (!result.ok) messageApi.error(result.error ?? '连接失败')
   else if (result.id !== null) layout.placeCell(index, result.id)
-}
-
-function onDragOver(index: number, event: DragEvent): void {
-  if (currentHostDrag() === null) return
-  event.preventDefault()
-  over.value = index
-}
-
-function onDragLeave(index: number): void {
-  if (over.value === index) over.value = -1
 }
 </script>
 
@@ -86,12 +96,10 @@ function onDragLeave(index: number): void {
       <div
         v-for="(id, index) in layout.cells"
         :key="index"
+        :ref="el => setCellRef(index, el)"
         class="cell"
         :class="{ focused: layout.focusCell === index, over: over === index }"
         @click="focusIt(index)"
-        @dragover="onDragOver(index, $event)"
-        @dragleave="onDragLeave(index)"
-        @drop="void dropOn(index, $event)"
       >
         <TerminalPane v-if="id !== null" :session="id" @find="emit('find')" />
         <div v-else class="blank">
