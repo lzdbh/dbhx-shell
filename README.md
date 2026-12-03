@@ -3,7 +3,7 @@
 一个 Rust + Tauri v2 写的 SSH / SFTP 客户端：主机树、多标签终端、分屏与宫格、双栏文件面板、
 本机加密的凭据库，以及可选的「主机列表云端同步」（GitHub Gist / Gitee 代码片段，密文上传）。
 
-版本 `0.2.0`，日常在 Windows x64 上使用；安装包由 CI 产出（见下文 `release.yml`），未签名。
+版本 `0.3.0`，日常在 Windows x64 上使用；安装包由 CI 产出（见下文 `release.yml`），Windows 包支持应用内更新，macOS 包未签名、未公证。
 
 ## 能做什么
 
@@ -189,8 +189,8 @@ CSP 里 `style-src` 只有 `'unsafe-inline'` 不能上 nonce——AntDV 的 cssi
   linux x86_64/aarch64（deb + rpm + AppImage），产物先落 workflow artifact，再由收尾的
   `release` job 用 `gh` 汇总挂到同一个 GitHub Release。首跑已出 11 个包。
   aarch64 Linux 用 `ubuntu-24.04-arm` 原生 runner：Debian 没有 `libwebkit2gtk-4.1-dev` 的
-  arm64 交叉包，x64 runner 上装不出依赖。**当前无签名证书、无公证**，产物是可安装的裸包，
-  SmartScreen / Gatekeeper 会拦。
+  arm64 交叉包，x64 runner 上装不出依赖。macOS 产物**无签名证书、无公证**，首次安装仍会被
+  Gatekeeper 拦；自动更新本身只依赖 minisign 签名（见下），不碰 Apple 公证。
 
   两个写死在流程里的决定，都是踩过才定下来的：
   - **不用 `tauri-apps/tauri-action`**：它把底层报错吞成一句
@@ -204,6 +204,26 @@ CSP 里 `style-src` 只有 `'unsafe-inline'` 不能上 nonce——AntDV 的 cssi
   打包命令的调法：`cd src-tauri && node ../node_modules/@tauri-apps/cli/tauri.js build`。
   仓库根没有 package.json，`pnpm tauri …` 在根上直接 `ERR_PNPM_NO_IMPORTER_MANIFEST_FOUND`；
   `tauri build` 也没有 `-p/--project-path`（只有 `-c`），`--no-build` 这个 flag 在 v2 里不存在。
+
+### 自动更新
+
+- 更新源只认 GitHub Releases：`plugins.updater.endpoints` 指向
+  `releases/latest/download/latest.json`。endpoints 只在返回非 2xx 时才换下一条，超时不会
+  回落，所以没有配第二家镜像。
+- Windows 走 NSIS：`latest.json` 的 `windows-*` 指向 `*-setup.exe`。MSI 照常发布，但**不参与
+  自更新**——用 MSI 装过的机器要升级，仍得手动下载新 MSI（或改用 NSIS 包）。
+- macOS 的 `.app.tar.gz` 同时映射到 `darwin-x86_64` 与 `darwin-aarch64`；Linux 只有 AppImage
+  能自更新，deb/rpm 需要手动升级。
+- 签名密钥不进仓库。本地生成：
+  `node node_modules/@tauri-apps/cli/tauri.js signer generate -w ~/.tauri/dbhx-shell.key`，
+  公钥贴进 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`；私钥内容与口令放进仓库
+  Secrets（`TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）。
+  **私钥丢了，已安装的用户就再也收不到更新**，务必离线备份。
+- `tauri.release.conf.json` 只在 CI 里用 `--config` 合并 `createUpdaterArtifacts`，本地构建
+  不需要私钥。preflight job 会校验 tag、`tauri.conf.json`、`Cargo.toml` 三处版本一致，
+  并拒绝占位公钥。
+- `release` job 在 Release 建好后跑 `tools/make-latest-json.mjs` 生成并上传 `latest.json`，
+  平台键与 Tauri 默认的 `$target-$arch` 对齐。
 
 - `src-tauri/wix/main.wxs`：`@tauri-apps/cli` 内置 WiX 模板的**副本**，靠
   `bundle.windows.wix.template` 指过去，为的是修 MSI 升级后任务栏图标变空白。原模板给开始菜单
@@ -221,11 +241,15 @@ build.rs 里编 C，交叉 arm64 直接崩），存储层不引 `rusqlite/bundle
 
 ## 状态
 
-`0.2.0`：M0–M6（连接、终端、文件、外观与恢复、安全、telnet）以及 0.2.0 的跳板链、
-端口转发、系统钥匙串、SFTP 冲突/续传、离线备份都已落地；云同步仍是「手动按钮可用、
-两家配置互不干扰」。已知限制与未验证项：
+`0.3.0`：M0–M6（连接、终端、文件、外观与恢复、安全、telnet）、0.2.0 的跳板链、
+端口转发、系统钥匙串、SFTP 冲突/续传、离线备份，以及系统文件互拖都已落地；
+0.3.0 接入应用内自动更新（Windows NSIS、macOS 未签名、Linux AppImage）。
+云同步仍是「手动按钮可用、两家配置互不干扰」。已知限制与未验证项：
 
-- 安装包由 `release.yml` 在 CI 里产出，但**未签名、未公证**；没有自动更新；主密钥已接系统钥匙串，
+- 安装包由 `release.yml` 在 CI 里产出；应用内自动更新已接入（Windows NSIS、macOS、Linux
+  AppImage）。macOS 包仍未签名、未公证；MSI 安装的机器不参与自更新
+- **升级注意（更新功能本身）**：0.2.0 及更早没有 updater，必须手动装一次 0.3.0；
+  从 0.3.0 起才能收到应用内更新。主密钥已接系统钥匙串，
   但还没有口令派生（钥匙串不可用时退回明文文件）
 - **升级注意**：0.2.0 首次启动会把旧的 `master.key` 迁入系统钥匙串并删除明文文件；
   之后不要再用 0.1.x 打开同一个数据目录——旧版本会生成新密钥，现有 `vault.json` 将打不开

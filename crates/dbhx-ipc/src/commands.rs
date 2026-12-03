@@ -11,4 +11,5 @@ pub mod session;
 pub mod sftp;
 pub mod sync;
 pub mod transfer;
+pub mod update;
 pub mod vault;

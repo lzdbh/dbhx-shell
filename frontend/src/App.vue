@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { AppstoreOutlined, BulbFilled, BulbOutlined, CodeOutlined, ColumnWidthOutlined, LockOutlined, SettingOutlined, SyncOutlined } from '@ant-design/icons-vue'
-import { Modal, message } from 'ant-design-vue'
+import { Modal, message, notification } from 'ant-design-vue'
 
 import { useMacFullscreen } from '@/lib/fullscreen'
 import { startEventBridge } from '@/lib/ipc/bus'
@@ -32,6 +32,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useSyncStore } from '@/stores/sync'
 import { useThemeStore } from '@/stores/theme'
 import { useTransfersStore } from '@/stores/transfers'
+import { useUpdateStore } from '@/stores/update'
 
 const hosts = useHostsStore()
 const layout = useLayoutStore()
@@ -42,6 +43,7 @@ const settings = useSettingsStore()
 const sync = useSyncStore()
 const themeStore = useThemeStore()
 const transfers = useTransfersStore()
+const update = useUpdateStore()
 
 useOsDropListener()
 
@@ -60,6 +62,7 @@ const [modalApi, modalHolder] = Modal.useModal()
 let stopBridge: (() => void) | null = null
 let stopShortcuts: (() => void) | null = null
 let stopActivity: (() => void) | null = null
+let updateTimer: number | undefined
 
 const antTheme = computed(() => antdTheme(themeStore.dark, themeStore.colorPrimary))
 
@@ -273,6 +276,31 @@ async function restoreAll(): Promise<void> {
   clearSaved()
 }
 
+/**
+ * 启动后的静默检查。
+ *
+ * 等会话列表和锁状态都落地再查：锁屏时弹提示会被锁层盖住，用户解锁后也不会
+ * 再看到，等于白查一趟。失败保持安静——离线是常态，报错留给「关于」里的手动检查。
+ */
+async function autoCheckUpdate(): Promise<void> {
+  if (lock.locked || !settings.autoCheckUpdates) return
+  if (!(await update.check(true))) return
+  const latest = update.available
+  if (!latest || settings.skippedVersion === latest.version) return
+  if (lock.locked) return
+  notification.info({
+    key: 'dbhx-update',
+    message: `发现新版本 ${latest.version}`,
+    description: '打开「设置 → 关于」查看更新内容并安装。',
+    duration: 8,
+    onClick: () => {
+      update.requestAbout()
+      drawerOpen.value = true
+      notification.destroy()
+    },
+  })
+}
+
 onMounted(async () => {
   // 快捷键先装：它是纯 DOM 的事，万一事件桥那边出问题也不该把键盘一起带走。
   // 锁屏期间整体禁用（第四个入参）：capture 监听比覆盖层先看到按键，不拦的话
@@ -287,9 +315,16 @@ onMounted(async () => {
   // 只在「后端确实没有会话」时给一条提示，由用户决定重开哪些。
   // 锁屏时不弹这条：底层界面都被盖住了，先解锁再谈恢复。
   restoreOpen.value = !lock.locked && sessions.tabs.length === 0 && restorableCount.value > 0
+
+  // 启动后 15 秒再查：先把会话列表、锁状态和事件桥铺好。开发模式不查，
+  // 免得对着半成品版本天天弹提示。
+  if (!import.meta.env.DEV && settings.autoCheckUpdates) {
+    updateTimer = window.setTimeout(() => { void autoCheckUpdate() }, 15_000)
+  }
 })
 
 onBeforeUnmount(() => {
+  if (updateTimer !== undefined) window.clearTimeout(updateTimer)
   stopShortcuts?.()
   stopActivity?.()
   stopBridge?.()

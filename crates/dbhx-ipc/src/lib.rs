@@ -111,6 +111,9 @@ pub const COMMAND_NAMES: &[&str] = &[
     "sync_set_private_keys",
     "sync_now",
     "sync_recreate",
+    "app_version",
+    "update_check",
+    "update_install",
 ];
 
 /// 命令清单的唯一构造点。运行时注册与 TS 导出都走它，保证不会分叉。
@@ -192,6 +195,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::sync::sync_set_private_keys,
             commands::sync::sync_now,
             commands::sync::sync_recreate,
+            commands::update::app_version,
+            commands::update::update_check,
+            commands::update::update_install,
         ])
         .events(collect_events![
             events::TermData,
@@ -208,6 +214,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             events::TransferConflict,
             events::TunnelFailed,
             events::VaultChanged,
+            events::UpdateProgress,
         ])
 }
 
@@ -338,6 +345,7 @@ mod codegen {
             "transfer-conflict",
             "tunnel-failed",
             "vault-changed",
+            "update-progress",
         ] {
             assert!(content.contains(event), "bindings.ts 缺事件 {event}");
         }

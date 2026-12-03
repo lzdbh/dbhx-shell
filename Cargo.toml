@@ -16,9 +16,10 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-rust-version = "1.89"
+# tauri-plugin-updater 2.14 的 MSRV 是 1.90，跟着抬
+rust-version = "1.90"
 
 [workspace.dependencies]
 # 共享外部依赖，版本只在根处钉一次
@@ -95,6 +96,9 @@ rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 # 且 specta 必须与 tauri-specta 的 rc 号严格对齐，勿单独升级
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }
+# 在线更新。只在 Rust 侧使用（dbhx-ipc 的 update 命令），WebView 不授 updater:* 权限：
+# 下载、签名校验、拉起安装器全在进程内完成。
+tauri-plugin-updater = "2"
 tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
 specta = { version = "=2.0.0-rc.25", features = ["derive"] }
 specta-serde = "0.0.12"

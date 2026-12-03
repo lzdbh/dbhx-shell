@@ -78,6 +78,9 @@ fn main() {
                     "sync_set_private_keys",
                     "sync_now",
                     "sync_recreate",
+                    "app_version",
+                    "update_check",
+                    "update_install",
                 ])
                 .default_permission(tauri_build::DefaultPermissionRule::AllowAllCommands),
         ),

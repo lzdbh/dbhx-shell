@@ -40,8 +40,49 @@ env:
     **/release/bundle/**
 
 jobs:
+  # 版本号、签名公钥和签名私钥三样缺一不可。放在单独的 preflight 里，
+  # 五台 runner 就不会各花四十分钟打包之后才发现配置漏了。
+  preflight:
+    name: Validate release inputs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check version, pubkey and signing key
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::tag $TAG 不是 v<semver> 形式"
+            exit 1
+          fi
+          conf=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          cargo=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          if [ "$version" != "$conf" ]; then
+            echo "::error::tag $TAG 与 tauri.conf.json 的版本 $conf 不一致"
+            exit 1
+          fi
+          if [ "$version" != "$cargo" ]; then
+            echo "::error::tag $TAG 与 Cargo.toml 的版本 $cargo 不一致"
+            exit 1
+          fi
+          pubkey=$(node -p "require('./src-tauri/tauri.conf.json').plugins.updater.pubkey")
+          case "$pubkey" in
+            REPLACE_WITH_TAURI_SIGNER_PUBKEY|'')
+              echo "::error::updater.pubkey 还是占位值：先跑 tauri signer generate，把公钥填进 tauri.conf.json"
+              exit 1;;
+          esac
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::缺少仓库 secret TAURI_SIGNING_PRIVATE_KEY（私钥内容或路径）"
+            exit 1
+          fi
+
   build:
     name: ${{ matrix.label }}
+    needs: preflight
     runs-on: ${{ matrix.os }}
     # 前端那步用 tee 把日志同时留一份给失败时导出；没有 pipefail 的话
     # vue-tsc 退出码会被 tee 吃掉，红叉永远打在后面的 tauri 步骤上。
@@ -146,11 +187,15 @@ jobs:
       - name: Build release artifacts
         env:
           BUILD_LOG_DIR: ${{ runner.temp }}/build-logs
+          # 更新包必须签名；密码只在私钥加密时才需要，空字符串等于没有口令
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         working-directory: src-tauri
         run: |
           mkdir -p "$BUILD_LOG_DIR"
           node ../node_modules/@tauri-apps/cli/tauri.js build \
-            --target "${{ matrix.target }}" --verbose 2>&1 | tee "$BUILD_LOG_DIR/tauri.log"
+            --target "${{ matrix.target }}" \
+            --config ./tauri.release.conf.json --verbose 2>&1 | tee "$BUILD_LOG_DIR/tauri.log"
 
       # glob 一条都不匹配时 upload-artifact 直接判红，所以先自己确认一遍，
       # 让失败信息是「没打出包」而不是「artifact 上传失败」。
@@ -161,7 +206,7 @@ jobs:
           find . -path '*/release/bundle/*' -type f \
             \( -name '*.msi' -o -name '*.exe' -o -name '*.dmg' -o -name '*.deb' \
                -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.appimage' \
-               -o -name '*.sig' \) -print
+               -o -name '*.tar.gz' -o -name '*.sig' \) -print
           count=$(find . -path '*/release/bundle/*' -type f \( -name '*.msi' -o -name '*.exe' \
                  -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' \
                  -o -name '*.AppImage' -o -name '*.appimage' \) | wc -l)
@@ -221,10 +266,24 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          mapfile -t files < <(find dist-artifacts -type f \
+          version="${TAG#v}"
+          conf=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          test "$version" = "$conf"
+
+          # 只收安装包/更新包本体和签名；.sig 必须有对应文件，
+          # 避免把 msi.zip 之类中间产物的签名单独挂上去。
+          mapfile -t raw < <(find dist-artifacts -type f \
             \( -name '*.msi' -o -name '*.exe' -o -name '*.dmg' -o -name '*.deb' \
                -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.appimage' \
-               -o -name '*.sig' \) | sort)
+               -o -name '*.tar.gz' -o -name '*.sig' \) | sort)
+          files=()
+          for f in "${raw[@]}"; do
+            if [[ "$f" == *.sig ]]; then
+              if [ -f "${f%.sig}" ]; then files+=("$f"); fi
+              continue
+            fi
+            files+=("$f")
+          done
           echo "publishing ${#files[@]} file(s) for $TAG:"
           printf '  %s\n' "${files[@]}"
           test "${#files[@]}" -ge 1
@@ -236,4 +295,16 @@ jobs:
           else
             gh release create "$TAG" --draft=false --notes-from-tag "${files[@]}"
           fi
+
+          # latest.json 等 Release 建好再生成：notes 直接取 Release 正文，
+          # 浅克隆下 --notes-from-tag 退化成 commit message 的那次也保持一致。
+          gh release view "$TAG" --json body --jq .body > dist-artifacts/release-notes.md
+          node tools/make-latest-json.mjs \
+            --dir dist-artifacts \
+            --version "$version" \
+            --tag "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --notes-file dist-artifacts/release-notes.md \
+            --out dist-artifacts/latest.json
+          gh release upload "$TAG" dist-artifacts/latest.json --clobber
           gh release view "$TAG"

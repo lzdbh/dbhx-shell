@@ -78,6 +78,10 @@ export const useSettingsStore = defineStore('settings', () => {
   const logDir = ref('')
   /** 关键字高亮规则，顺序即优先级：重叠时排在前面的赢。 */
   const highlightRules = ref<HighlightRule[]>([...DEFAULT_HIGHLIGHTS])
+  /** 启动后是否静默检查更新。关掉后只能到「设置 → 关于」手动检查。 */
+  const autoCheckUpdates = ref(true)
+  /** 用户点过「跳过此版本」的版本号。只影响自动提示，手动检查照常显示。 */
+  const skippedVersion = ref('')
 
   /** 追加一条空白规则并把它交给调用方改（设置页新增按钮走的就是这里）。 */
   function addHighlightRule(): HighlightRule {
@@ -122,7 +126,7 @@ export const useSettingsStore = defineStore('settings', () => {
     const raw = localStorage.getItem(KEY)
     if (!raw) return
     try {
-      const saved = JSON.parse(raw) as Partial<{ downloadDir: string, term: string, backupPath: string, logDir: string, fontSize: number, panelWidth: number, highlightRules: unknown }>
+      const saved = JSON.parse(raw) as Partial<{ downloadDir: string, term: string, backupPath: string, logDir: string, fontSize: number, panelWidth: number, highlightRules: unknown, autoCheckUpdates: boolean, skippedVersion: string }>
       if (typeof saved.downloadDir === 'string') downloadDir.value = saved.downloadDir
       if (typeof saved.term === 'string') term.value = saved.term
       if (typeof saved.backupPath === 'string') backupPath.value = saved.backupPath
@@ -135,13 +139,15 @@ export const useSettingsStore = defineStore('settings', () => {
       if (Array.isArray(saved.highlightRules)) {
         highlightRules.value = saved.highlightRules.map(readRule).filter((item): item is HighlightRule => item !== null)
       }
+      if (typeof saved.autoCheckUpdates === 'boolean') autoCheckUpdates.value = saved.autoCheckUpdates
+      if (typeof saved.skippedVersion === 'string') skippedVersion.value = saved.skippedVersion
     } catch {
       // 坏数据只影响偏好，不值得为它白屏；下面的 watch 会用合法值覆盖回去
     }
   }
 
   load()
-  watch([downloadDir, term, backupPath, logDir, fontSize, panelWidth, highlightRules], () => {
+  watch([downloadDir, term, backupPath, logDir, fontSize, panelWidth, highlightRules, autoCheckUpdates, skippedVersion], () => {
     localStorage.setItem(KEY, JSON.stringify({
       downloadDir: downloadDir.value,
       term: term.value,
@@ -150,8 +156,10 @@ export const useSettingsStore = defineStore('settings', () => {
       fontSize: fontSize.value,
       panelWidth: panelWidth.value,
       highlightRules: highlightRules.value,
+      autoCheckUpdates: autoCheckUpdates.value,
+      skippedVersion: skippedVersion.value,
     }))
   }, { deep: true })
 
-  return { downloadDir, term, backupPath, logDir, fontSize, panelWidth, highlightRules, addHighlightRule, removeHighlightRule, zoom, resetZoom, zoomPercent }
+  return { downloadDir, term, backupPath, logDir, fontSize, panelWidth, highlightRules, autoCheckUpdates, skippedVersion, addHighlightRule, removeHighlightRule, zoom, resetZoom, zoomPercent }
 })

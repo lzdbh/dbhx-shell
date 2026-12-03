@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import type { Component } from 'vue'
 import { message } from 'ant-design-vue'
 import {
   BgColorsOutlined,
+  CloudDownloadOutlined,
   CloudSyncOutlined,
   CodeOutlined,
   FolderOpenOutlined,
@@ -11,7 +12,7 @@ import {
   LockOutlined,
 } from '@ant-design/icons-vue'
 
-import { formatTime } from '@/lib/format'
+import { formatSize, formatTime } from '@/lib/format'
 import { clipboardApi, localApi, vaultApi } from '@/lib/ipc/client'
 import type { ProviderKind } from '@/lib/ipc/bindings'
 import { lastSyncAgo, summarize } from '@/lib/syncSummary'
@@ -19,8 +20,11 @@ import { useHostkeysStore } from '@/stores/hostkeys'
 import { useHostsStore } from '@/stores/hosts'
 import { useLockStore } from '@/stores/lock'
 import { DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, useSettingsStore } from '@/stores/settings'
+import { useSessionsStore } from '@/stores/sessions'
 import { useSyncStore } from '@/stores/sync'
 import { useThemeStore } from '@/stores/theme'
+import { useTransfersStore } from '@/stores/transfers'
+import { useUpdateStore } from '@/stores/update'
 
 const settings = useSettingsStore()
 const themeStore = useThemeStore()
@@ -28,6 +32,9 @@ const hosts = useHostsStore()
 const hostkeys = useHostkeysStore()
 const lock = useLockStore()
 const sync = useSyncStore()
+const sessions = useSessionsStore()
+const transfers = useTransfersStore()
+const update = useUpdateStore()
 const [messageApi, holder] = message.useMessage()
 
 /** 离线备份：口令只在导出/导入这一瞬间存在，完成后立刻清空。 */
@@ -103,10 +110,10 @@ const IDLE_OPTIONS = [
 
 const PRIMARY_COLORS = ['#1677ff', '#13a8a8', '#722ed1', '#d4380d', '#389e0d']
 
-type SectionKey = 'appearance' | 'terminal' | 'files' | 'security' | 'sync' | 'credentials'
+type SectionKey = 'appearance' | 'terminal' | 'files' | 'security' | 'sync' | 'credentials' | 'about'
 
 /**
- * 左侧导航的六节。
+ * 左侧导航的七节。
  *
  * 分节按「用户来这儿要办的事」切，不按代码里的 store 切：`settings` 一个 store 里的东西
  * 被拆进了外观和终端两节，因为改字号和改高亮规则是两趟不同的心智。
@@ -118,6 +125,7 @@ const SECTIONS: { key: SectionKey, label: string, icon: Component }[] = [
   { key: 'security', label: '安全', icon: LockOutlined },
   { key: 'sync', label: '同步', icon: CloudSyncOutlined },
   { key: 'credentials', label: '凭据', icon: KeyOutlined },
+  { key: 'about', label: '关于', icon: CloudDownloadOutlined },
 ]
 
 const active = ref<SectionKey>('appearance')
@@ -176,11 +184,42 @@ const pickingDir = ref<'downloadDir' | 'logDir' | null>(null)
 const lastText = computed(() => (sync.last ? summarize(sync.last) : '这台机器还没同步过'))
 const lastAgo = computed(() => lastSyncAgo(sync.lastSyncAt))
 
+/** 安装更新会换掉当前进程：有会话或传输时把代价说在前面。 */
+const installHint = computed(() => {
+  const live = sessions.tabs.length
+  const moving = transfers.active.length
+  if (live === 0 && moving === 0) return '下载完成后应用会关闭并重启'
+  const parts: string[] = []
+  if (live > 0) parts.push(`${live} 个会话`)
+  if (moving > 0) parts.push(`${moving} 个传输`)
+  return `安装会关闭应用并断开 ${parts.join('、')}`
+})
+const progressText = computed(() => {
+  const done = formatSize(update.downloaded)
+  return update.total === null ? done : `${done} / ${formatSize(update.total)}`
+})
+const updateSkipped = computed(() => settings.skippedVersion === update.available?.version)
+
+function setAutoCheck(checked: boolean): void {
+  settings.autoCheckUpdates = checked
+}
+
+function skipVersion(): void {
+  if (update.available) settings.skippedVersion = update.available.version
+}
+
+// 从更新通知点进来：无论抽屉原先停在哪一页，都落到「关于」。
+// immediate 处理「抽屉首次挂载前就点了通知」的情况。
+watch(() => update.aboutRequest, () => {
+  if (update.takeAbout()) active.value = 'about'
+}, { immediate: true })
+
 onMounted(() => {
   void hostkeys.refresh()
   void hosts.refresh()
   void lock.refresh()
   void sync.refresh()
+  void update.loadVersion()
 })
 
 /** 前端预校验只是少跑一趟后端；真正的长度校验与「锁着不许改锁」都在 Rust 侧。 */
@@ -406,7 +445,7 @@ function splitPattern(pattern: string): { host: string, port: number } {
   <div class="settings">
     <holder />
     <nav class="rail">
-      <!-- 用原生 button 而不是 a-menu：这一列只有六项、没有层级、不做键盘漫游，
+      <!-- 用原生 button 而不是 a-menu：这一列只有七项、没有层级、不做键盘漫游，
            换 a-menu 要多背一套 token 和折叠动画，收益是零 -->
       <button
         v-for="section in SECTIONS"
@@ -1154,6 +1193,107 @@ function splitPattern(pattern: string): { host: string, port: number } {
           </div>
         </div>
       </section>
+
+      <section v-show="active === 'about'" class="group">
+        <h3 class="group-title">
+          关于
+        </h3>
+        <p class="group-sub">
+          版本与在线更新
+        </p>
+        <div class="card">
+          <div class="card-body">
+            <div class="row">
+              <div class="row-main">
+                <div class="row-label">
+                  DbhxShell {{ update.version || '…' }}
+                </div>
+                <div class="row-hint">
+                  发现新版本会先提示；安装仍需在这里确认
+                </div>
+              </div>
+              <div class="row-ctl">
+                <a-button size="small" :loading="update.checking" @click="void update.check()">
+                  检查更新
+                </a-button>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-main">
+                <div class="row-label">
+                  启动时自动检查
+                </div>
+                <div class="row-hint">
+                  只检查、不安装；关掉后仍可手动检查
+                </div>
+              </div>
+              <div class="row-ctl">
+                <a-switch :checked="settings.autoCheckUpdates" @change="(v: boolean | string | number) => setAutoCheck(v === true)" />
+              </div>
+            </div>
+            <template v-if="update.available">
+              <div class="row">
+                <div class="row-main">
+                  <div class="row-label">
+                    新版本 {{ update.available?.version }}
+                  </div>
+                  <div class="row-hint">
+                    发布于 {{ update.available?.date ?? '未知时间' }}
+                  </div>
+                </div>
+                <div class="row-ctl">
+                  <a-button v-if="!updateSkipped" size="small" type="text" @click="skipVersion()">
+                    跳过此版本
+                  </a-button>
+                  <a-button v-else size="small" type="text" @click="settings.skippedVersion = ''">
+                    恢复提示
+                  </a-button>
+                </div>
+              </div>
+              <pre v-if="update.available?.notes" class="row-note update-notes">{{ update.available?.notes }}</pre>
+              <div class="row">
+                <div class="row-main">
+                  <div class="row-label">
+                    安装
+                  </div>
+                  <div class="row-hint">
+                    {{ installHint }}
+                  </div>
+                </div>
+                <div class="row-ctl">
+                  <a-popconfirm
+                    :title="installHint"
+                    ok-text="安装并重启"
+                    cancel-text="取消"
+                    @confirm="void update.install()"
+                  >
+                    <a-button size="small" type="primary" danger :loading="update.installing">
+                      安装并重启
+                    </a-button>
+                  </a-popconfirm>
+                </div>
+              </div>
+              <div v-if="update.installing" class="update-progress">
+                <a-progress
+                  class="update-bar"
+                  size="small"
+                  :percent="update.percent ?? 0"
+                  :show-info="update.percent !== null"
+                />
+                <span class="row-hint">
+                  {{ update.finished ? '下载完成，正在安装…' : '已下载 ' + progressText }}
+                </span>
+              </div>
+            </template>
+            <p v-else-if="update.info && !update.checking" class="row-note">
+              已经是最新版本
+            </p>
+            <p v-if="update.error" class="row-note err-text">
+              {{ update.error }}
+            </p>
+          </div>
+        </div>
+      </section>
     </div>
   </div>
 </template>
@@ -1336,6 +1476,33 @@ function splitPattern(pattern: string): { host: string, port: number } {
   padding: 0 14px 12px;
   font-size: 12px;
   color: var(--text-3);
+}
+
+/* 更新说明是 GitHub release 的原始正文：纯文本展示，链接不解析也就没有注入面 */
+.update-notes {
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  line-height: 1.6;
+}
+
+.update-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 14px 12px;
+}
+
+.update-bar {
+  flex: 1;
+  margin: 0;
+}
+
+.update-progress .row-hint {
+  flex: none;
+  font-variant-numeric: tabular-nums;
 }
 
 .note {

@@ -103,6 +103,13 @@ export const commands = {
 	syncNow: () => typedError<SyncReport, IpcError>(__TAURI_INVOKE("plugin:dbhx|sync_now")),
 	/**  在云上重建一个片段，用本机这份当起点。 */
 	syncRecreate: () => typedError<SyncReport, IpcError>(__TAURI_INVOKE("plugin:dbhx|sync_recreate")),
+	appVersion: () => __TAURI_INVOKE<string>("plugin:dbhx|app_version"),
+	updateCheck: () => typedError<UpdateCheck, IpcError>(__TAURI_INVOKE("plugin:dbhx|update_check")),
+	/**
+	 *  下载并安装。成功时不会返回：Windows 上安装器会直接结束进程，
+	 *  macOS/Linux 在换完包后立即重启。
+	 */
+	updateInstall: () => typedError<null, IpcError>(__TAURI_INVOKE("plugin:dbhx|update_install")),
 };
 
 /** Events */
@@ -120,6 +127,7 @@ export const events = {
 	transferConflict: makeEvent<TransferConflict>("plugin:dbhx:transfer-conflict"),
 	transferProgress: makeEvent<TransferProgressEvent>("plugin:dbhx:transfer-progress"),
 	tunnelFailed: makeEvent<TunnelFailed>("plugin:dbhx:tunnel-failed"),
+	updateProgress: makeEvent<UpdateProgress>("plugin:dbhx:update-progress"),
 	vaultChanged: makeEvent<VaultChanged>("plugin:dbhx:vault-changed"),
 };
 
@@ -728,6 +736,29 @@ export type TunnelSpec = {
 	/**  本地转发的目标（服务器侧地址）；动态转发不用。 */
 	target_host: string,
 	target_port: number,
+};
+
+export type UpdateCheck = {
+	current: string,
+	available: UpdateInfo | null,
+};
+
+export type UpdateInfo = {
+	version: string,
+	notes: string | null,
+	date: string | null,
+};
+
+/**
+ *  更新包下载进度。
+ * 
+ *  `finished` 为真表示下载完成、安装器正在拉起。Windows 上安装会直接结束进程，
+ *  前端拿不到命令的返回值，所以终态必须走事件而不是 `await` 的结果。
+ */
+export type UpdateProgress = {
+	downloaded: number,
+	total: number | null,
+	finished: boolean,
 };
 
 /**  用户对后端询问的回答。 */

@@ -156,6 +156,17 @@ pub struct TunnelFailed {
     pub message: String,
 }
 
+/// 更新包下载进度。
+///
+/// `finished` 为真表示下载完成、安装器正在拉起。Windows 上安装会直接结束进程，
+/// 前端拿不到命令的返回值，所以终态必须走事件而不是 `await` 的结果。
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct UpdateProgress {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub finished: bool,
+}
+
 /// 内部总线的事件。路由任务负责摊平成上面的具体类型再 `emit`。
 #[derive(Debug, Clone)]
 pub enum BusEvent {

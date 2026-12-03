@@ -25,6 +25,7 @@ specta.workspace = true
 # rc.25 的语言实现不在 tauri-specta 里，`Typescript` 要从这个 crate 拿
 specta-typescript.workspace = true
 tauri.workspace = true
+tauri-plugin-updater.workspace = true
 tauri-specta.workspace = true
 tokio.workspace = true
 tracing.workspace = true

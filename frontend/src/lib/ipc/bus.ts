@@ -7,6 +7,7 @@ import { useHostkeysStore } from '../../stores/hostkeys'
 import { useHostsStore } from '../../stores/hosts'
 import { useSessionsStore } from '../../stores/sessions'
 import { useTransfersStore } from '../../stores/transfers'
+import { useUpdateStore } from '../../stores/update'
 
 /**
  * 事件总线 ⇒ 各 store 的唯一接线处。
@@ -24,6 +25,7 @@ export async function startEventBridge(): Promise<() => void> {
   const hosts = useHostsStore()
   const hostkeys = useHostkeysStore()
   const transfers = useTransfersStore()
+  const update = useUpdateStore()
 
   const unlisten = await Promise.all([
     events.termData.listen(({ payload }) => {
@@ -69,6 +71,10 @@ export async function startEventBridge(): Promise<() => void> {
     // vault 的变更可能来自别的窗口或后端导入，计数本身就要显示在侧栏，直接重取
     events.vaultChanged.listen(() => {
       void hosts.refresh()
+    }),
+    // 下载进度只可能来自 `update_install`；终态走事件是因为 Windows 上命令永不返回
+    events.updateProgress.listen(({ payload }) => {
+      update.onProgress(payload)
     }),
   ])
 

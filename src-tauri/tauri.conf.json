@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "DbhxShell",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "com.dbhx.shell",
   "build": {
     "beforeDevCommand": "pnpm --filter frontend dev",
@@ -30,6 +30,14 @@
         "enable": false,
         "scope": []
       }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/lzdbh/dbhx-shell/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIyQTVBMjNCMjNDM0JGNjgKUldSb3Y4TWpPNktsSWcyUjhhNUlHR0pqYXhtVUtDK3hnV0RhWlRkSERCOHBnZzJaYU1qUlp5bm8K"
     }
   },
   "bundle": {

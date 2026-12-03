@@ -16,6 +16,10 @@ tauri-build.workspace = true
 dbhx-ipc.workspace = true
 tauri.workspace = true
 tauri-plugin-drag = "=2.1.1"
+tauri-plugin-updater.workspace = true
+# `generate_context!` 在解析 plugins 配置时会引用 `::serde_json`；插件配置为空时
+# 走不到那条路径，加了 updater 的 plugins 段之后就必需了。
+serde_json.workspace = true
 tracing-subscriber.workspace = true
 
 [lints]

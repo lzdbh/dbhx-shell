@@ -215,3 +215,16 @@ function reply(request: number, answer: UserReply) {
   return unwrap(commands.requestReply(request, answer))
 }
 
+/**
+ * 在线更新。
+ *
+ * 检查与安装都在 Rust 侧完成；安装进度走 `events.updateProgress`，不从命令返回——
+ * Windows 上安装器会先结束进程。`install` 成功时永远不会 resolve。
+ */
+export const updateApi = {
+  /** 当前运行版本。没有失败分支，直接返回字符串。 */
+  version: () => commands.appVersion(),
+  check: () => unwrap(commands.updateCheck()),
+  install: () => unwrap(commands.updateInstall()),
+}
+
