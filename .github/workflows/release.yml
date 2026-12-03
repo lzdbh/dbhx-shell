@@ -275,7 +275,7 @@ jobs:
           mapfile -t raw < <(find dist-artifacts -type f \
             \( -name '*.msi' -o -name '*.exe' -o -name '*.dmg' -o -name '*.deb' \
                -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.appimage' \
-               -o -name '*.tar.gz' -o -name '*.sig' \) | sort)
+               -o -name '*.app.tar.gz' -o -name '*.sig' \) | sort)
           files=()
           for f in "${raw[@]}"; do
             if [[ "$f" == *.sig ]]; then
