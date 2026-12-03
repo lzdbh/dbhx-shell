@@ -251,7 +251,11 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     steps:
+      # --notes-from-tag 要求本地能解析到 tag；workflow_dispatch 从 main 检出时
+      # 默认浅克隆不带 tag，gh 会直接报 "does not exist locally"。
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Download bundles
         uses: actions/download-artifact@v4
