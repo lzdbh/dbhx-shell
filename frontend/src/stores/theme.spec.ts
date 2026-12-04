@@ -31,7 +31,12 @@ describe('theme store', () => {
     first.colorPrimary = '#ff7a45'
     // 落盘走 watch，默认是异步的：不等一下 nextTick 读到的就是磁盘上的旧值
     await nextTick()
-    expect(JSON.parse(localStorage.getItem(KEY) ?? '{}')).toEqual({ dark: false, colorPrimary: '#ff7a45' })
+    expect(JSON.parse(localStorage.getItem(KEY) ?? '{}')).toEqual({
+      dark: false,
+      colorPrimary: '#ff7a45',
+      schemeDark: 'dbhx-dark',
+      schemeLight: 'dbhx-light',
+    })
 
     // 文件管理窗口是独立 webview、独立 Pinia：它挂载时必须从磁盘上拿回主窗口的选择，
     // 否则它永远是默认深色
@@ -64,6 +69,35 @@ describe('theme store', () => {
     expect(theme.terminalTheme.id).toBe('dbhx-dark')
     theme.toggleDark()
     expect(theme.terminalTheme.id).toBe('dbhx-light')
+  })
+
+  it('配色方案按深浅各记一套，切来切去都还在', async () => {
+    const theme = useThemeStore()
+    theme.setTerminalScheme('dracula')
+    expect(theme.terminalTheme.id).toBe('dracula')
+    theme.toggleDark()
+    // 浅色模式下不沿用深色方案，回到自己的默认
+    expect(theme.terminalTheme.id).toBe('dbhx-light')
+    theme.setTerminalScheme('solarized-light')
+    theme.toggleDark()
+    expect(theme.terminalTheme.id).toBe('dracula')
+
+    await nextTick()
+    setActivePinia(createPinia())
+    const reopened = useThemeStore()
+    expect(reopened.terminalTheme.id).toBe('dracula')
+    reopened.toggleDark()
+    expect(reopened.terminalTheme.id).toBe('solarized-light')
+  })
+
+  it('陌生方案 id 不生效，回落到默认而不是把终端带黑', () => {
+    localStorage.setItem(KEY, JSON.stringify({ dark: true, colorPrimary: '#1677ff', schemeDark: 'nope', schemeLight: 'nope' }))
+    setActivePinia(createPinia())
+    const theme = useThemeStore()
+    expect(theme.terminalTheme.id).toBe('dbhx-dark')
+    // 把浅色方案塞进深色槽位也不认
+    theme.setTerminalScheme('solarized-light')
+    expect(theme.terminalTheme.id).toBe('dbhx-dark')
   })
 
   it('变量写在 <html> 上，界面侧只读变量', async () => {

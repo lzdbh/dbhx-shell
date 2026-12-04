@@ -20,6 +20,7 @@ import type { FileEntry } from '../lib/ipc/bindings'
 import { clipboardApi } from '../lib/ipc/client'
 import { iconOf, typeName } from '../lib/fileType'
 import { formatSize, formatTime } from '../lib/format'
+import { formatId, formatMode, formatOctal } from '../lib/permissions'
 import { openMenu } from '../lib/contextMenu'
 import type { MenuItem, MenuPoint } from '../lib/contextMenu'
 import { isDragPayload } from '../lib/fileDrag'
@@ -51,6 +52,8 @@ const props = defineProps<{
   canTransfer: boolean
   /** 后台正在做的事（外部编辑器往返），显示在状态条上。 */
   busy: string | null
+  /** 详细列：权限、所有者、用户组。关掉时维持名称/时间/类型/大小四列。 */
+  details: boolean
 }>()
 
 const emit = defineEmits<{
@@ -81,7 +84,7 @@ const emit = defineEmits<{
 
 /* ── 排序与显示顺序 ─────────────────────────────────────── */
 
-type SortKey = 'name' | 'mtime' | 'type' | 'size'
+type SortKey = 'name' | 'mtime' | 'type' | 'size' | 'perm' | 'owner' | 'group'
 
 const sort = reactive<{ key: SortKey, dir: 1 | -1 }>({ key: 'name', dir: 1 })
 /** 名称过滤。换目录就清空，免得进了新目录还是一片空白。 */
@@ -128,8 +131,49 @@ function compare(a: FileEntry, b: FileEntry): number {
       const right = b.mtime_ms ?? Number.MAX_SAFE_INTEGER
       return left - right
     }
+    case 'perm':
+      // 缺 mode 的排在最前，和「未知」的语义一致；数字比较比字符串稳
+      return (a.mode ?? -1) - (b.mode ?? -1)
+    case 'owner':
+      return ownerText(a).localeCompare(ownerText(b), undefined, { numeric: true })
+    case 'group':
+      return groupText(a).localeCompare(groupText(b), undefined, { numeric: true })
   }
 }
+
+/* ── 权限 / 属主 ────────────────────────────────────────── */
+
+function ownerText(entry: FileEntry): string {
+  return formatId(entry.owner, entry.uid)
+}
+
+function groupText(entry: FileEntry): string {
+  return formatId(entry.group, entry.gid)
+}
+
+function modeText(entry: FileEntry): string {
+  return formatMode(entry.mode, entry.kind)
+}
+
+/** 权限格的悬停提示：八进制 + 数字 uid/gid，方便一眼对照 ls -l。 */
+function permTitle(entry: FileEntry): string {
+  const ids = [
+    entry.uid === null ? '' : `uid ${entry.uid}`,
+    entry.gid === null ? '' : `gid ${entry.gid}`,
+  ].filter(Boolean).join(' · ')
+  return `${formatOctal(entry.mode)} ${modeText(entry)}${ids ? ` · ${ids}` : ''}`
+}
+
+// 「类型」列在详细模式下被权限列取代；排序还停在类型上会看不见当前依据
+watch(() => props.details, (on) => {
+  if (on && sort.key === 'type') sort.key = 'name'
+})
+
+const singleMeta = computed(() => {
+  const entry = single.value
+  if (!entry) return ''
+  return `${modeText(entry)} · ${ownerText(entry)} · ${groupText(entry)}`
+})
 
 /* ── 选择 ───────────────────────────────────────────────── */
 
@@ -509,15 +553,20 @@ function onRemoveCancel(): void {
       ref="list"
       class="list"
       tabindex="0"
-      :class="{ loading, dropping: dropping || osHover }"
+      :class="{ loading, dropping: dropping || osHover, details }"
       data-os-drop-zone="file"
       @keydown="onKeydown"
       @contextmenu.self.prevent="onBlankContextmenu"
     >
       <div class="head">
         <button class="h name" :class="{ on: sort.key === 'name' }" @click="toggleSort('name')">名称<i>{{ sort.key === 'name' && sort.dir < 0 ? '▾' : '▴' }}</i></button>
+        <template v-if="details">
+          <button class="h perm" :class="{ on: sort.key === 'perm' }" @click="toggleSort('perm')">权限<i>{{ sort.key === 'perm' && sort.dir < 0 ? '▾' : '▴' }}</i></button>
+          <button class="h owner" :class="{ on: sort.key === 'owner' }" @click="toggleSort('owner')">所有者<i>{{ sort.key === 'owner' && sort.dir < 0 ? '▾' : '▴' }}</i></button>
+          <button class="h group" :class="{ on: sort.key === 'group' }" @click="toggleSort('group')">用户组<i>{{ sort.key === 'group' && sort.dir < 0 ? '▾' : '▴' }}</i></button>
+        </template>
         <button class="h mtime" :class="{ on: sort.key === 'mtime' }" @click="toggleSort('mtime')">修改日期<i>{{ sort.key === 'mtime' && sort.dir < 0 ? '▾' : '▴' }}</i></button>
-        <button class="h type" :class="{ on: sort.key === 'type' }" @click="toggleSort('type')">类型<i>{{ sort.key === 'type' && sort.dir < 0 ? '▾' : '▴' }}</i></button>
+        <button v-if="!details" class="h type" :class="{ on: sort.key === 'type' }" @click="toggleSort('type')">类型<i>{{ sort.key === 'type' && sort.dir < 0 ? '▾' : '▴' }}</i></button>
         <button class="h size" :class="{ on: sort.key === 'size' }" @click="toggleSort('size')">大小<i>{{ sort.key === 'size' && sort.dir < 0 ? '▾' : '▴' }}</i></button>
       </div>
 
@@ -536,8 +585,13 @@ function onRemoveCancel(): void {
           <FileIcon icon="folder" />
           <span class="label">...</span>
         </span>
+        <template v-if="details">
+          <span class="c perm" />
+          <span class="c owner" />
+          <span class="c group" />
+        </template>
         <span class="c mtime" />
-        <span class="c type">上级</span>
+        <span v-if="!details" class="c type">上级</span>
         <span class="c size" />
       </div>
 
@@ -558,8 +612,14 @@ function onRemoveCancel(): void {
           <span class="label">{{ entry.name }}</span>
           <span v-if="entry.kind === 'symlink'" class="arrow">→</span>
         </span>
+        <template v-if="details">
+          <span class="c perm" :title="permTitle(entry)">{{ modeText(entry) }}</span>
+          <!-- 70px 装不下 systemd-journal 这类长组名：截断后靠 title 看全 -->
+          <span class="c owner" :title="ownerText(entry)">{{ ownerText(entry) }}</span>
+          <span class="c group" :title="groupText(entry)">{{ groupText(entry) }}</span>
+        </template>
         <span class="c mtime">{{ formatTime(entry.mtime_ms ?? null) }}</span>
-        <span class="c type">{{ typeName(entry.name, entry.kind) }}</span>
+        <span v-if="!details" class="c type">{{ typeName(entry.name, entry.kind) }}</span>
         <span class="c size">{{ entry.kind === 'dir' ? '' : formatSize(entry.size) }}</span>
       </div>
     </div>
@@ -567,6 +627,8 @@ function onRemoveCancel(): void {
     <div class="status">
       <span>{{ rows.length }} 个项目</span>
       <span v-if="selected.length > 0">已选择 {{ selected.length }} 项{{ selectedBytes > 0 ? ` · ${formatSize(selectedBytes)}` : '' }}</span>
+      <!-- 单选时把属主信息也放进状态条：详细列关掉时这是唯一的入口 -->
+      <span v-if="singleMeta" class="meta">{{ singleMeta }}</span>
       <span v-if="busy" class="busy">{{ busy }}</span>
     </div>
 
@@ -741,10 +803,42 @@ function onRemoveCancel(): void {
   text-align: right;
 }
 
+/* 权限列用等宽：十个字符不换行，root 和 deploy 才能上下对齐 */
+.h.perm,
+.c.perm {
+  width: 84px;
+  flex: none;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+
+.h.owner,
+.c.owner,
+.h.group,
+.c.group {
+  width: 70px;
+  flex: none;
+}
+
 .h.size,
 .h.mtime,
 .h.type {
   justify-content: flex-end;
+}
+
+/* 详细模式省出两列的空间：时间列收窄，面板再窄就横向滚动，保证文件名不被压没 */
+.list.details .h.mtime,
+.list.details .c.mtime {
+  width: 104px;
+}
+
+.list.details .h.size,
+.list.details .c.size {
+  width: 64px;
+}
+
+.list.details .head,
+.list.details .row {
+  min-width: 520px;
 }
 
 .row {
@@ -815,10 +909,16 @@ function onRemoveCancel(): void {
 
 .status {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   font-size: 11px;
   opacity: 0.7;
   flex: none;
+}
+
+.status .meta {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  white-space: nowrap;
 }
 
 .busy {

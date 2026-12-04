@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { message as antdMessage } from 'ant-design-vue'
+import { ColumnWidthOutlined } from '@ant-design/icons-vue'
 
 import type { FileEntry } from '@/lib/ipc/bindings'
 import { useMacFullscreen } from '@/lib/fullscreen'
@@ -14,6 +15,7 @@ import { isMac } from '@/lib/platform'
 import { antdTheme } from '@/styles/antd'
 import { useFilesStore } from '@/stores/files'
 import { useHostsStore } from '@/stores/hosts'
+import { useSettingsStore } from '@/stores/settings'
 import { useThemeStore } from '@/stores/theme'
 import { useTransfersStore } from '@/stores/transfers'
 import ContextMenu from '@/components/ContextMenu.vue'
@@ -25,6 +27,7 @@ const props = defineProps<{ hostId: string }>()
 
 const files = useFilesStore()
 const hosts = useHostsStore()
+const settings = useSettingsStore()
 const themeStore = useThemeStore()
 const transfers = useTransfersStore()
 
@@ -450,6 +453,21 @@ onBeforeUnmount(() => {
         <span class="status"><span class="dot" :class="conn !== null ? 'ok' : 'down'" />{{ conn !== null ? '已连接' : '未连接' }}</span>
         <!-- 提权身份必须写在明面上：这一栏的每次写入都是以它发生的 -->
         <span v-if="elevated !== null" class="sudo">以 {{ elevated }} 查看</span>
+        <!-- 详细列：权限/所有者/用户组。两栏并排时文件名会被挤窄，留一个开关按窗口大小收放 -->
+        <a-tooltip :title="settings.fileDetails ? '隐藏权限、所有者、用户组列' : '显示权限、所有者、用户组列'">
+          <a-button
+            size="small"
+            type="text"
+            class="details-toggle"
+            :class="{ on: settings.fileDetails }"
+            @click="settings.fileDetails = !settings.fileDetails"
+          >
+            <template #icon>
+              <ColumnWidthOutlined />
+            </template>
+            详细列
+          </a-button>
+        </a-tooltip>
         <span class="spacer" />
         <WindowControls v-if="!mac" />
       </div>
@@ -466,6 +484,7 @@ onBeforeUnmount(() => {
           :can-go-up="localParent(local.path) !== null"
           :can-transfer="conn !== null"
           :busy="null"
+          :details="settings.fileDetails"
           @update:selected="v => { local.selected = v }"
           @go="localGo"
           @up="localUp"
@@ -505,6 +524,7 @@ onBeforeUnmount(() => {
           :can-go-up="remotePath !== '' && remotePath !== '/'"
           :can-transfer="conn !== null"
           :busy="remoteBusy"
+          :details="settings.fileDetails"
           @update:selected="v => { remoteSelected = v }"
           @go="target => void browseRemote(target)"
           @up="() => void browseRemote(parentPath(remotePath))"
@@ -606,6 +626,11 @@ onBeforeUnmount(() => {
 
 .spacer {
   flex: 1;
+}
+
+/* 开关打开时用主色标出来，否则和旁边几个纯文字按钮分不出状态 */
+.details-toggle.on {
+  color: var(--accent);
 }
 
 .title {

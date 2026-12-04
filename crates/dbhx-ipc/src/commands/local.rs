@@ -105,6 +105,9 @@ fn entry_of(target: &Path, kind: FileKind, meta: Option<&std::fs::Metadata>) -> 
         size,
         mtime_ms,
         mode: None,
+        // 本机栏不解析 POSIX 属主：Windows 上没有 uid/gid，Unix 上也不在这次范围内
+        uid: None,
+        gid: None,
         owner: None,
         group: None,
     }

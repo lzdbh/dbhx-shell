@@ -300,6 +300,8 @@ mod tests {
             size: 4096,
             mtime_ms: None,
             mode: Some(0o755),
+            uid: None,
+            gid: None,
             owner: None,
             group: None,
         }
@@ -313,6 +315,8 @@ mod tests {
             size,
             mtime_ms: None,
             mode: Some(0o644),
+            uid: None,
+            gid: None,
             owner: None,
             group: None,
         }

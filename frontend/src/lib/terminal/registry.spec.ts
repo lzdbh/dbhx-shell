@@ -129,6 +129,14 @@ const searchState = vi.hoisted(() => ({
   result: null as { resultIndex: number, resultCount: number } | null,
 }))
 
+/** WebGL 渲染器只影响「字色画不画得出来」，登记处的承诺与它无关；给它一个不碰 GPU 的壳。 */
+vi.mock('@xterm/addon-webgl', () => ({
+  WebglAddon: class {
+    onContextLoss(): { dispose: () => void } { return { dispose() {} } }
+    dispose(): void {}
+  },
+}))
+
 vi.mock('@xterm/addon-search', () => ({
   SearchAddon: class {
     changes: ((result: { resultIndex: number, resultCount: number }) => void)[] = []

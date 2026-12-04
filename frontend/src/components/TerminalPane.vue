@@ -162,7 +162,9 @@ onBeforeUnmount(release)
     :data-session-id="props.session ?? undefined"
   >
     <holder />
-    <div ref="slot" class="screen" />
+    <!-- 屏幕底色由终端配色方案决定：默认方案等于 --pane-bg（无缝），
+         自带底色的方案（Solarized/Dracula 等）只盖住终端区域，状态栏仍是界面表面 -->
+    <div ref="slot" class="screen" :style="{ background: themeStore.terminalTheme.background }" />
     <TerminalStatus :session="props.session" />
     <!-- 命令栏在状态栏下面：它一出一退会把屏幕高度改一截，格子靠 ResizeObserver 重新 fit -->
     <QuickCommandBar v-if="quick.visible" :session="props.session" />

@@ -9,12 +9,16 @@
 //! 所以「一条通道内并行几十个读写」不需要自己实现，只要把并发度设够——
 //! 参考实现的 64 路并行对应这里的 `SftpOptions::max_inflight_ops`。
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use dbhx_model::{DirListing, FileEntry, FileKind};
 use dbhx_ssh::SubsystemStream;
 use russh_sftp::client::{Config, SftpSession};
 use russh_sftp::protocol::FileAttributes;
+use tokio::io::AsyncReadExt;
+use tokio::sync::OnceCell;
 
 use crate::error::SftpError;
 use crate::path;
@@ -42,6 +46,18 @@ impl Default for SftpOptions {
     }
 }
 
+/// `/etc/passwd` + `/etc/group` 一次性读回来的结果。
+#[derive(Debug, Default, PartialEq, Eq)]
+struct NameMaps {
+    users: HashMap<u32, String>,
+    groups: HashMap<u32, String>,
+}
+
+/// 首次列目录时等 `/etc/passwd` 的上限。读不到就回落数字，不能让一次目录浏览挂住。
+const NAME_LOAD_TIMEOUT: Duration = Duration::from_secs(3);
+/// passwd/group 是纯文本小文件；设上限防止某些环境把它做成管道或巨型文件。
+const NAME_FILE_CAP: u64 = 2 * 1024 * 1024;
+
 /// 一个文件面板对应一条 SFTP 会话。
 ///
 /// 会话本身是引用计数式的（内部 `Arc<RawSftpSession>`），克隆这个客户端是廉价的共享，
@@ -50,6 +66,9 @@ impl Default for SftpOptions {
 #[derive(Clone)]
 pub struct SftpClient {
     session: Arc<SftpSession>,
+    /// 连接级的 uid/gid → 名字缓存。`None` = 这台服务器读不到，之后不再重试：
+    /// 否则每次翻目录都要白等一次超时。
+    names: Arc<OnceCell<Option<Arc<NameMaps>>>>,
 }
 
 impl SftpClient {
@@ -74,7 +93,17 @@ impl SftpClient {
         session.set_timeout(options.request_timeout_secs);
         Ok(Self {
             session: Arc::new(session),
+            names: Arc::new(OnceCell::new()),
         })
+    }
+
+    /// uid/gid 的用户名、组名表。首次成功或首次失败都会被缓存。
+    async fn names(&self) -> Option<Arc<NameMaps>> {
+        let session = Arc::clone(&self.session);
+        self.names
+            .get_or_init(|| async move { load_names(&session).await })
+            .await
+            .clone()
     }
 
     /// 交给传输引擎用。引擎只碰文件，不碰目录语义。
@@ -114,10 +143,19 @@ impl SftpClient {
             .read_dir(canonical.to_string())
             .await
             .map_err(|e| SftpError::classify(e, canonical.to_string()))?;
+        // 名字表只在本次连接第一次列目录时读一次；失败返回 None，不影响目录本身
+        let names = self.names().await;
         // `ReadDir` 已经跳过 `.` 和 `..`，这里不重复过滤：
         // 它内部是把整个目录收进内存再返回迭代器，所以我们拿到的是一份完整快照。
         Ok(read
-            .map(|entry| to_entry(entry.file_name(), entry.path(), &entry.metadata()))
+            .map(|entry| {
+                to_entry(
+                    entry.file_name(),
+                    entry.path(),
+                    &entry.metadata(),
+                    names.as_deref(),
+                )
+            })
             .collect())
     }
 
@@ -128,10 +166,12 @@ impl SftpClient {
             .metadata(target.to_string())
             .await
             .map_err(|e| SftpError::classify(e, target.to_string()))?;
+        let names = self.names().await;
         Ok(to_entry(
             path::basename(target).unwrap_or(target).to_string(),
             target.to_string(),
             &attrs,
+            names.as_deref(),
         ))
     }
 
@@ -142,10 +182,12 @@ impl SftpClient {
             .symlink_metadata(target.to_string())
             .await
             .map_err(|e| SftpError::classify(e, target.to_string()))?;
+        let names = self.names().await;
         Ok(to_entry(
             path::basename(target).unwrap_or(target).to_string(),
             target.to_string(),
             &attrs,
+            names.as_deref(),
         ))
     }
 
@@ -297,7 +339,12 @@ pub fn sort_entries(entries: &mut [FileEntry]) {
 ///
 /// 所有字段都是 `Option`：协议里允许服务端什么都不说。缺的一律留 `None`，
 /// 不要填 0——填 0 会让 UI 显示「1970 年、0 字节」，用户会当成文件真的如此。
-fn to_entry(name: String, full_path: String, attrs: &FileAttributes) -> FileEntry {
+fn to_entry(
+    name: String,
+    full_path: String,
+    attrs: &FileAttributes,
+    names: Option<&NameMaps>,
+) -> FileEntry {
     // OpenSSH/dropbear 在 readdir 里一定带 mode 位；真的没带（某些代理型设备）就只能算 Other，
     // 此时面板不给「进入」，比猜错强。
     let kind = match attrs.permissions {
@@ -316,9 +363,105 @@ fn to_entry(name: String, full_path: String, attrs: &FileAttributes) -> FileEntr
         size: attrs.size.unwrap_or(0),
         mtime_ms: attrs.mtime.map(|secs| u64::from(secs) * 1000),
         mode: attrs.permissions.map(|perm| perm & 0o7777),
-        owner: attrs.user.clone().filter(|s| !s.is_empty()),
-        group: attrs.group.clone().filter(|s| !s.is_empty()),
+        uid: attrs.uid,
+        gid: attrs.gid,
+        // 优先级：服务器直接给的名字 → /etc 里查到的 → 留空（前端回落数字）
+        owner: attrs
+            .user
+            .clone()
+            .filter(|s| !s.is_empty())
+            .or_else(|| attrs.uid.and_then(|uid| names?.users.get(&uid).cloned())),
+        group: attrs
+            .group
+            .clone()
+            .filter(|s| !s.is_empty())
+            .or_else(|| attrs.gid.and_then(|gid| names?.groups.get(&gid).cloned())),
     }
+}
+
+/// 读远端的一个小文本文件。失败（不存在、无权限、超时）一律返回 `None`：
+/// 名字解析是锦上添花，不能让它把列目录拖失败。
+async fn read_name_file(session: &SftpSession, path: &str) -> Option<String> {
+    let mut file = session.open(path.to_string()).await.ok()?.take(NAME_FILE_CAP);
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).await.ok()?;
+    // 用户名不是 UTF-8 的服务器极少；有损转换总比整块丢掉好
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+async fn load_names(session: &SftpSession) -> Option<Arc<NameMaps>> {
+    match tokio::time::timeout(NAME_LOAD_TIMEOUT, load_names_inner(session)).await {
+        Ok(Some(maps)) => Some(Arc::new(maps)),
+        Ok(None) => None,
+        Err(_) => {
+            tracing::debug!("/etc/passwd 读取超时，用户/组回落到数字");
+            None
+        }
+    }
+}
+
+async fn load_names_inner(session: &SftpSession) -> Option<NameMaps> {
+    // passwd 是主表：读不到它基本等于「这台服务器没有 POSIX 用户库」（Windows OpenSSH），
+    // 连 /etc/group 也不用再试了。
+    let passwd = read_name_file(session, "/etc/passwd").await?;
+    let mut maps = NameMaps {
+        users: parse_passwd(&passwd),
+        groups: HashMap::new(),
+    };
+    if let Some(group) = read_name_file(session, "/etc/group").await {
+        maps.groups = parse_group(&group);
+    }
+    if maps.users.is_empty() && maps.groups.is_empty() {
+        return None;
+    }
+    Some(maps)
+}
+
+/// `/etc/passwd`：`name:passwd:uid:gid:...`，只取名字和 uid。
+fn parse_passwd(text: &str) -> HashMap<u32, String> {
+    let mut map = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split(':');
+        let Some(name) = fields.next().filter(|name| !name.is_empty()) else {
+            continue;
+        };
+        // 跳过密码占位
+        if fields.next().is_none() {
+            continue;
+        }
+        let Some(uid) = fields.next().and_then(|raw| raw.parse::<u32>().ok()) else {
+            continue;
+        };
+        map.insert(uid, name.to_string());
+    }
+    map
+}
+
+/// `/etc/group`：`name:passwd:gid:members`，只取名字和 gid。
+fn parse_group(text: &str) -> HashMap<u32, String> {
+    let mut map = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split(':');
+        let Some(name) = fields.next().filter(|name| !name.is_empty()) else {
+            continue;
+        };
+        if fields.next().is_none() {
+            continue;
+        }
+        let Some(gid) = fields.next().and_then(|raw| raw.parse::<u32>().ok()) else {
+            continue;
+        };
+        map.insert(gid, name.to_string());
+    }
+    map
 }
 
 #[cfg(test)]
@@ -346,6 +489,8 @@ mod tests {
             size: 0,
             mtime_ms: None,
             mode: None,
+            uid: None,
+            gid: None,
             owner: None,
             group: None,
         }
@@ -358,6 +503,7 @@ mod tests {
             "logs".into(),
             "/logs".into(),
             &attrs(Some(0o040755), Some(4096), None),
+            None,
         );
         assert_eq!(dir.kind, FileKind::Dir);
         assert_eq!(dir.mode, Some(0o755), "setuid 之外的模式位不该进 UI 字段");
@@ -366,6 +512,7 @@ mod tests {
             "a.bin".into(),
             "/a.bin".into(),
             &attrs(Some(0o0100644), Some(7), None),
+            None,
         );
         assert_eq!(file.kind, FileKind::File);
         assert_eq!(file.mode, Some(0o644));
@@ -374,6 +521,7 @@ mod tests {
             "current".into(),
             "/current".into(),
             &attrs(Some(0o0120777), Some(11), None),
+            None,
         );
         assert_eq!(link.kind, FileKind::Symlink);
 
@@ -381,6 +529,7 @@ mod tests {
             "x".into(),
             "/x".into(),
             &attrs(Some(0o0010666), Some(0), None),
+            None,
         );
         assert_eq!(fifo.kind, FileKind::Other);
     }
@@ -391,6 +540,7 @@ mod tests {
             "mystery".into(),
             "/mystery".into(),
             &attrs(None, None, None),
+            None,
         );
         assert_eq!(e.kind, FileKind::Other, "没给 mode 就不能假装它是文件");
         assert_eq!(e.mode, None);
@@ -404,6 +554,7 @@ mod tests {
             "a".into(),
             "/a".into(),
             &attrs(Some(0o0100644), Some(1), Some(1_700_000_000)),
+            None,
         );
         assert_eq!(e.mtime_ms, Some(1_700_000_000_000));
     }
@@ -413,9 +564,55 @@ mod tests {
         let mut a = attrs(Some(0o0100644), Some(1), None);
         a.user = Some(String::new());
         a.group = Some("deploy".into());
-        let e = to_entry("a".into(), "/a".into(), &a);
+        let e = to_entry("a".into(), "/a".into(), &a, None);
         assert_eq!(e.owner, None, "空串会让表格显示一个空白列");
         assert_eq!(e.group.as_deref(), Some("deploy"));
+    }
+
+    #[test]
+    fn passwd_and_group_lines_map_ids_to_names() {
+        let passwd = "root:x:0:0:root:/root:/bin/bash\n\
+                      # 注释行要跳过\n\
+                      deploy:x:1001:1001::/home/deploy:/bin/sh\n\
+                      坏行没有uid\n\
+                      :x:5:5::/:/bin/sh\n";
+        let users = parse_passwd(passwd);
+        assert_eq!(users.get(&0).map(String::as_str), Some("root"));
+        assert_eq!(users.get(&1001).map(String::as_str), Some("deploy"));
+        assert_eq!(users.len(), 2, "缺字段和空名字都不能进表");
+
+        let group = "root:x:0:\n\
+                     developers:x:1001:deploy,alice\n";
+        let groups = parse_group(group);
+        assert_eq!(groups.get(&0).map(String::as_str), Some("root"));
+        assert_eq!(groups.get(&1001).map(String::as_str), Some("developers"));
+    }
+
+    #[test]
+    fn server_supplied_names_win_over_the_local_maps() {
+        let mut maps = NameMaps::default();
+        maps.users.insert(1001, "from_passwd".into());
+        maps.groups.insert(1001, "from_group".into());
+
+        let mut a = attrs(Some(0o0100644), Some(1), None);
+        a.uid = Some(1001);
+        a.gid = Some(1001);
+        a.user = Some("server_says".into());
+        let e = to_entry("a".into(), "/a".into(), &a, Some(&maps));
+        assert_eq!(e.owner.as_deref(), Some("server_says"));
+        assert_eq!(e.group.as_deref(), Some("from_group"));
+
+        a.user = None;
+        let e = to_entry("a".into(), "/a".into(), &a, Some(&maps));
+        assert_eq!(e.owner.as_deref(), Some("from_passwd"));
+    }
+
+    #[test]
+    fn unresolved_ids_stay_numeric_for_the_ui() {
+        let a = attrs(Some(0o0100644), Some(1), None);
+        let e = to_entry("a".into(), "/a".into(), &a, None);
+        assert_eq!(e.uid, Some(0));
+        assert_eq!(e.owner, None, "解析不出来时留空，由前端显示 uid 数字");
     }
 
     #[test]

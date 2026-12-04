@@ -13,6 +13,7 @@ import {
 } from '@ant-design/icons-vue'
 
 import { formatSize, formatTime } from '@/lib/format'
+import type { HighlightRule } from '@/lib/terminal/highlight'
 import { clipboardApi, localApi, vaultApi } from '@/lib/ipc/client'
 import type { ProviderKind } from '@/lib/ipc/bindings'
 import { lastSyncAgo, summarize } from '@/lib/syncSummary'
@@ -374,6 +375,22 @@ function describe(e: unknown): string {
   return e && typeof e === 'object' && 'message' in e ? String((e as { message: unknown }).message) : '操作失败'
 }
 
+/** 配色方案只作用于终端，不跟界面深浅走；选择器里只会出现同向的方案。 */
+function switchScheme(value: unknown): void {
+  if (typeof value === 'string') themeStore.setTerminalScheme(value)
+}
+
+/** 「改字色」开关：关掉写回空串，而不是删字段——落盘形状保持不变。 */
+function setRuleForeground(rule: HighlightRule, on: boolean): void {
+  rule.foreground = on ? rule.background : ''
+}
+
+function addPresets(): void {
+  const added = settings.addLogLevelPresets()
+  if (added > 0) messageApi.success(`已添加 ${added} 条日志级别规则`)
+  else messageApi.info('日志级别规则已经在列表里了')
+}
+
 /**
  * 弹系统原生的「选择文件夹」，把选中的绝对路径写进设置里那一格。
  *
@@ -511,6 +528,33 @@ function splitPattern(pattern: string): { host: string, port: number } {
             <div class="row">
               <div class="row-main">
                 <div class="row-label">
+                  终端配色
+                </div>
+                <div class="row-hint">
+                  只列与当前深浅模式同向的方案；只改终端，不动界面
+                </div>
+              </div>
+              <div class="row-ctl">
+                <a-select
+                  :value="themeStore.terminalSchemeId"
+                  size="small"
+                  class="ctl-wide"
+                  :options="themeStore.availableSchemes"
+                  @change="switchScheme"
+                />
+              </div>
+            </div>
+            <!-- 16 色实样：方案之间的差别在色相上，光看名字挑不出来 -->
+            <div class="scheme-strip" aria-hidden="true">
+              <span
+                v-for="(color, index) in themeStore.terminalTheme.ansi"
+                :key="index"
+                :style="{ background: color }"
+              />
+            </div>
+            <div class="row">
+              <div class="row-main">
+                <div class="row-label">
                   终端字号
                 </div>
                 <div class="row-hint">
@@ -574,6 +618,9 @@ function splitPattern(pattern: string): { host: string, port: number } {
           <div class="card-head">
             关键字高亮
             <div class="head-ctl">
+              <a-button size="small" type="text" @click="addPresets">
+                加日志级别
+              </a-button>
               <a-button size="small" type="text" @click="settings.addHighlightRule()">
                 新增规则
               </a-button>
@@ -590,6 +637,17 @@ function splitPattern(pattern: string): { host: string, port: number } {
               <!-- AntDV 4.2 没有 ColorPicker，用原生取色框：它给出的永远是 `#rrggbb`，
                    正好是编译环节认的格式，省得再让用户手敲十六进制 -->
               <input v-model="rule.background" type="color" class="hl-color" title="命中底色" aria-label="命中底色">
+              <a-checkbox :checked="!!rule.foreground" @change="(e) => setRuleForeground(rule, !!e.target.checked)">
+                改字色
+              </a-checkbox>
+              <input
+                v-if="rule.foreground"
+                v-model="rule.foreground"
+                type="color"
+                class="hl-color"
+                title="命中字色"
+                aria-label="命中字色"
+              >
               <a-checkbox v-model:checked="rule.regex">
                 正则
               </a-checkbox>
@@ -611,7 +669,7 @@ function splitPattern(pattern: string): { host: string, port: number } {
             <div v-if="settings.highlightRules.length > 0" class="row">
               <div class="row-main">
                 <div class="row-hint">
-                  只涂底色不改字色：DOM 渲染器画不出后者。多条同时命中时，排在前面的那条赢
+                  字色需要 WebGL 渲染器（自动启用，不可用时回落到只涂底色）；多条同时命中时，排在前面的那条赢
                 </div>
               </div>
             </div>
@@ -1586,6 +1644,23 @@ function splitPattern(pattern: string): { host: string, port: number } {
 
 .hl-row {
   gap: 8px;
+  /* 一行里现在有规则、两个取色框、五个开关：窄窗口下必须允许换行 */
+  flex-wrap: wrap;
+}
+
+/* 16 色实样紧贴上面的选择行，不另起一段：去掉 `.card-body > * + *` 给的分隔线与上边距 */
+.card-body > .scheme-strip {
+  display: flex;
+  gap: 2px;
+  margin-top: -4px;
+  padding: 0 14px 12px;
+  border-top: 0;
+}
+
+.scheme-strip span {
+  flex: 1;
+  height: 10px;
+  border-radius: 2px;
 }
 
 .hl-pattern {

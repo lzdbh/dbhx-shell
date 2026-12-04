@@ -246,6 +246,16 @@ export type FileEntry = {
 	mtime_ms: number | null,
 	/**  原始 mode 低 12 位（`rwxrwxrwx` 加 setuid/setgid/sticky），供详情面板显示 */
 	mode: number | null,
+	/**
+	 *  数字 uid/gid。SFTP v3 只回这两个，`owner`/`group` 的名字要客户端自己解析；
+	 *  解析不出来时前端用这里的数字兜底。
+	 */
+	uid: number | null,
+	gid: number | null,
+	/**
+	 *  解析出的用户名/组名。服务器直接给了就用服务器的，否则查 `/etc/passwd`、`/etc/group`；
+	 *  查不到保持 `None`，由前端回落到 `uid`/`gid` 数字。
+	 */
 	owner: string | null,
 	group: string | null,
 };

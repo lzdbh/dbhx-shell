@@ -14,13 +14,19 @@ export interface HighlightRule {
   regex: boolean
   caseSensitive: boolean
   /**
-   * 底色，`#RRGGBB`。
+   * 底色，`#RRGGBB`。空串表示只改字色、不涂底。
    *
-   * 只有底色没有字色：DOM 渲染器把装饰画成盖在文字上（或下面）的一个绝对定位元素，
-   * 它改不了底下那些 span 的颜色。想要「把 ERROR 三个字染红」得换 canvas 渲染器，
-   * 而那是整条渲染链路的改动，不该由这一个功能顺带决定。
+   * 底色在 DOM 与 WebGL 两种渲染器下都画得出来；字色只有 WebGL 渲染器消费
+   * decoration 的 `foregroundColor`，DOM 渲染器会静默忽略，只剩底色。
    */
   background: string
+  /**
+   * 字色，`#RRGGBB`；缺省或空串表示保持终端原本的颜色。
+   *
+   * 只有 WebGL 渲染器消费 decoration 的 `foregroundColor`；DOM 渲染器会静默忽略，
+   * 字色不生效但底色照常。
+   */
+  foreground?: string
   /** 命中时响一声。Xshell 的 keyword set 也有这一档，用来盯长跑任务里的报错。 */
   bell: boolean
   enabled: boolean
@@ -45,7 +51,7 @@ function escapeForLiteral(pattern: string): string {
 }
 
 /** 只收 `#RRGGBB`：别的写法（`red`、`rgb()`、手改过的坏数据）一律当没配色，宁可不上色也别画花。 */
-function isColor(value: string): boolean {
+export function isColor(value: string): boolean {
   return /^#[0-9a-fA-F]{6}$/.test(value)
 }
 
@@ -58,7 +64,9 @@ function isColor(value: string): boolean {
  */
 export function compile(rules: HighlightRule[]): CompiledRule[] {
   return rules.map(item => {
-    if (!item.enabled || item.pattern === '' || !isColor(item.background)) return { rule: item, re: null }
+    // 至少要有一种颜色：只涂底、只改字、两样都要，都算有效规则
+    const painted = isColor(item.background) || (item.foreground !== undefined && isColor(item.foreground))
+    if (!item.enabled || item.pattern === '' || !painted) return { rule: item, re: null }
     const source = item.regex ? item.pattern : escapeForLiteral(item.pattern)
     const flags = item.caseSensitive ? 'g' : 'gi'
     try {

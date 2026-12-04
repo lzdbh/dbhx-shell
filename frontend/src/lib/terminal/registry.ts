@@ -2,6 +2,7 @@ import { Terminal } from '@xterm/xterm'
 import type { IDecoration, IMarker } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon } from '@xterm/addon-search'
+import { WebglAddon } from '@xterm/addon-webgl'
 // xterm 的骨架样式：视口滚动条、隐藏输入框、宽度测量容器全靠它定位。
 // 漏掉它不会报错，但那些辅助元素会直接显示在终端上方（输入框的缩放手柄、
 // 一行用于测宽度的重复字符），而且 `.xterm-viewport` 高度塌成 0、滚轮翻不了历史。
@@ -12,7 +13,7 @@ import { clipboardApi } from '../ipc/client'
 import { decodeBase64 } from '../bytes'
 import type { TerminalTheme } from '../../stores/theme'
 import { beep } from './beep'
-import { compile, scanLine, type CompiledRule, type HighlightRule } from './highlight'
+import { compile, isColor, scanLine, type CompiledRule, type HighlightRule } from './highlight'
 
 /**
  * xterm 实例的登记处。
@@ -59,6 +60,10 @@ interface Entry {
   lastCursorLine: number
   /** 上一次重画时那一行的文本。光标会先跳到下一行、内容才落到上一行，光看行号分不出「刚敲完的命令」和「刚打出的报错」。 */
   lastCursorText: string
+  /** 当前主题：命中底色要与它混一次再交给渲染器，否则半透明会被画成实色。 */
+  theme: TerminalTheme
+  /** 渲染器只在元素第一次进 DOM 后挂一次；WebGL 建在尺寸为 0 的节点上会拿不到画布。 */
+  rendererLoaded: boolean
 }
 
 const entries = new Map<SessionId, Entry>()
@@ -104,6 +109,23 @@ let highlightRules: CompiledRule[] = []
 function tint(hex: string): string {
   const value = Number.parseInt(hex.slice(1), 16)
   return `rgba(${(value >> 16) & 0xff}, ${(value >> 8) & 0xff}, ${value & 0xff}, 0.45)`
+}
+
+/**
+ * 把命中色按 45% 混进终端底色，得到一个不透明的近似值。
+ *
+ * WebGL 渲染器只认 decoration 的 `backgroundColor`（`#RRGGBB`，没有 alpha），
+ * DOM 渲染器则能用 `rgba()` 盖一层。两边都取「45% 命中色 + 55% 底色」，
+ * 明暗两套主题下视觉效果基本一致，也不会把底下的字吃掉太多。
+ */
+function blend(hex: string, base: string, alpha = 0.45): string {
+  const fg = Number.parseInt(hex.slice(1), 16)
+  const bg = Number.parseInt(base.slice(1), 16)
+  const channel = (shift: number) => {
+    const mixed = ((fg >> shift) & 0xff) * alpha + ((bg >> shift) & 0xff) * (1 - alpha)
+    return Math.round(mixed).toString(16).padStart(2, '0')
+  }
+  return `#${channel(16)}${channel(8)}${channel(0)}`
 }
 
 /**
@@ -161,10 +183,23 @@ function repaintHighlights(id: SessionId): void {
       const marker = term.registerMarker(lineIndex - anchor)
       // 已经掉出缓冲区的行（标记 line 为 -1）不值得再挂装饰
       if (marker.line < 0) continue
-      const decoration = term.registerDecoration({ marker, x: hit.start, width: hit.end - hit.start })
-      if (!decoration) continue
       const rule = highlightRules[hit.rule].rule
-      decoration.onRender(element => { element.style.backgroundColor = tint(rule.background) })
+      const decoration = term.registerDecoration({
+        marker,
+        x: hit.start,
+        width: hit.end - hit.start,
+        // WebGL 只认不透明底色，先按终端底色混出等效的 45%
+        ...(isColor(rule.background) ? { backgroundColor: blend(rule.background, entry.theme.background) } : {}),
+        // 字色只有 WebGL 消费；DOM 渲染器会忽略，底色照常生效
+        ...(rule.foreground && isColor(rule.foreground)
+          ? { foregroundColor: rule.foreground, layer: 'top' as const }
+          : {}),
+      })
+      if (!decoration) continue
+      if (isColor(rule.background)) {
+        // DOM 渲染器不读 options.backgroundColor，仍由元素自己涂色；用 rgba 保住半透明
+        decoration.onRender(element => { element.style.backgroundColor = tint(rule.background) })
+      }
       entry.highlights.push({ marker, decoration })
       // 响铃只认「这一轮刚刚写完的整行」：行要新（上面算的 fresh），又要已经换行收尾
       // （行号小于这次的光标行）。判据不能用视口底行——报错行后面还跟着提示符，
@@ -275,7 +310,7 @@ export function ensureTerminal(
     event.preventDefault()
     handlers.onZoom(event.deltaY < 0 ? 1 : -1)
   }, { passive: false })
-  const entry: Entry = { term, fit, search, element, resizeObserver: null, found: null, highlights: [], lastCursorLine: -1, lastCursorText: '' }
+  const entry: Entry = { term, fit, search, element, resizeObserver: null, found: null, highlights: [], lastCursorLine: -1, lastCursorText: '', theme, rendererLoaded: false }
   entries.set(id, entry)
   term.open(element)
   // 关键字高亮跟着三件事重画：内容变了、视口滚了、格子改大小了。屏幕上的行只在这
@@ -299,6 +334,11 @@ export function attachTerminal(id: SessionId, slot: HTMLElement): void {
   if (!entry) return
   if (entry.element.parentElement !== slot) slot.appendChild(entry.element)
   fitTerminal(id)
+  // 第一次进 DOM 且已有行列数，才轮到 WebGL：detached 节点上建画布拿不到有效上下文
+  if (!entry.rendererLoaded) {
+    entry.rendererLoaded = true
+    loadRenderer(entry.term)
+  }
 }
 
 /**
@@ -467,7 +507,34 @@ async function pasteInto(term: Terminal): Promise<void> {
 
 export function applyTheme(id: SessionId, theme: TerminalTheme): void {
   const entry = entries.get(id)
-  if (entry) entry.term.options.theme = toXtermTheme(theme)
+  if (!entry) return
+  entry.theme = theme
+  entry.term.options.theme = toXtermTheme(theme)
+  // 命中底色是「按终端底色混出来的」，换主题后必须整批重画，否则浅色主题下会留着深色块
+  repaintHighlights(id)
+}
+
+/**
+ * 优先挂 WebGL 渲染器。
+ *
+ * 关键字高亮的**字色**只有 WebGL 消费 decoration 的 `foregroundColor`；DOM 渲染器
+ * 只能涂底色。WebGL 还顺带把大日志滚动的每帧开销压下去。
+ *
+ * 两个兜底缺一不可：`new`/`loadAddon` 在没有 WebGL 的环境（远程桌面、被禁用的
+ * WebView2、测试用的 happy-dom）会直接抛；WebView2 偶发上下文丢失时 `onContextLoss`
+ * 会响，此时 dispose 掉插件，xterm 自动退回 DOM 渲染器，终端不会变黑。
+ */
+function loadRenderer(term: Terminal): void {
+  try {
+    const webgl = new WebglAddon()
+    webgl.onContextLoss(() => {
+      console.warn('WebGL 上下文丢失，终端回落到 DOM 渲染器')
+      webgl.dispose()
+    })
+    term.loadAddon(webgl)
+  } catch (err) {
+    console.warn('WebGL 渲染器不可用，继续使用 DOM 渲染器', err)
+  }
 }
 
 /**

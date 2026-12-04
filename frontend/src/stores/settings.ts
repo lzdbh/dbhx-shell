@@ -54,10 +54,26 @@ function readRule(value: unknown): HighlightRule | null {
     regex: raw.regex === true,
     caseSensitive: raw.caseSensitive === true,
     background: colorOr(raw.background, DEFAULT_HIGHLIGHT_COLOR),
+    // 旧版本没有这个字段：空串 = 不改字色，行为与升级前一致
+    foreground: colorOr(raw.foreground, ''),
     bell: raw.bell === true,
     enabled: raw.enabled !== false,
   }
 }
+
+/**
+ * 日志级别预置：一次补齐四条「字色 + 淡底」规则。
+ *
+ * 预置只在用户点按钮时追加，不默认启用——凭据、路径、日志格式各家不同，
+ * 开局就替用户决定什么算错会把正常的 INFO 刷得满屏颜色。
+ * 去重按「pattern + regex」：用户改过颜色或加过响铃，再点一次不会多出重复项。
+ */
+const LOG_LEVEL_PRESETS: Omit<HighlightRule, 'id'>[] = [
+  { pattern: '(ERROR|FATAL|CRITICAL|失败|错误)', regex: true, caseSensitive: false, background: '#ff5252', foreground: '#ff5252', bell: false, enabled: true },
+  { pattern: '(WARN|WARNING|警告)', regex: true, caseSensitive: false, background: '#e0a836', foreground: '#e0a836', bell: false, enabled: true },
+  { pattern: '(OK|SUCCESS|DONE|成功)', regex: true, caseSensitive: false, background: '#4ec976', foreground: '#4ec976', bell: false, enabled: true },
+  { pattern: '(INFO|NOTICE|信息)', regex: true, caseSensitive: false, background: '#5b9dd9', foreground: '#5b9dd9', bell: false, enabled: true },
+]
 
 export const useSettingsStore = defineStore('settings', () => {
   /** 下载落地目录。空表示还没配——此时下载按钮会给出明确提示而不是弹系统对话框。 */
@@ -82,6 +98,13 @@ export const useSettingsStore = defineStore('settings', () => {
   const autoCheckUpdates = ref(true)
   /** 用户点过「跳过此版本」的版本号。只影响自动提示，手动检查照常显示。 */
   const skippedVersion = ref('')
+  /**
+   * 文件面板是否显示「权限 / 所有者 / 用户组」三列。
+   *
+   * 默认开：这三列是远端文件管理最常用的信息；两栏并排时文件名会被挤窄，
+   * 所以留一个开关，用户按窗口大小自己收放。
+   */
+  const fileDetails = ref(true)
 
   /** 追加一条空白规则并把它交给调用方改（设置页新增按钮走的就是这里）。 */
   function addHighlightRule(): HighlightRule {
@@ -91,11 +114,24 @@ export const useSettingsStore = defineStore('settings', () => {
       regex: false,
       caseSensitive: false,
       background: DEFAULT_HIGHLIGHT_COLOR,
+      foreground: '',
       bell: false,
       enabled: true,
     }
     highlightRules.value.push(rule)
     return rule
+  }
+
+  /** 追加日志级别预置，返回新增条数；已经存在的同款规则跳过。 */
+  function addLogLevelPresets(): number {
+    let added = 0
+    for (const preset of LOG_LEVEL_PRESETS) {
+      const exists = highlightRules.value.some(rule => rule.pattern === preset.pattern && rule.regex === preset.regex)
+      if (exists) continue
+      highlightRules.value.push({ ...preset, id: nextRuleId() })
+      added += 1
+    }
+    return added
   }
 
   function removeHighlightRule(id: string): void {
@@ -126,7 +162,7 @@ export const useSettingsStore = defineStore('settings', () => {
     const raw = localStorage.getItem(KEY)
     if (!raw) return
     try {
-      const saved = JSON.parse(raw) as Partial<{ downloadDir: string, term: string, backupPath: string, logDir: string, fontSize: number, panelWidth: number, highlightRules: unknown, autoCheckUpdates: boolean, skippedVersion: string }>
+      const saved = JSON.parse(raw) as Partial<{ downloadDir: string, term: string, backupPath: string, logDir: string, fontSize: number, panelWidth: number, highlightRules: unknown, autoCheckUpdates: boolean, skippedVersion: string, fileDetails: boolean }>
       if (typeof saved.downloadDir === 'string') downloadDir.value = saved.downloadDir
       if (typeof saved.term === 'string') term.value = saved.term
       if (typeof saved.backupPath === 'string') backupPath.value = saved.backupPath
@@ -141,13 +177,14 @@ export const useSettingsStore = defineStore('settings', () => {
       }
       if (typeof saved.autoCheckUpdates === 'boolean') autoCheckUpdates.value = saved.autoCheckUpdates
       if (typeof saved.skippedVersion === 'string') skippedVersion.value = saved.skippedVersion
+      if (typeof saved.fileDetails === 'boolean') fileDetails.value = saved.fileDetails
     } catch {
       // 坏数据只影响偏好，不值得为它白屏；下面的 watch 会用合法值覆盖回去
     }
   }
 
   load()
-  watch([downloadDir, term, backupPath, logDir, fontSize, panelWidth, highlightRules, autoCheckUpdates, skippedVersion], () => {
+  watch([downloadDir, term, backupPath, logDir, fontSize, panelWidth, highlightRules, autoCheckUpdates, skippedVersion, fileDetails], () => {
     localStorage.setItem(KEY, JSON.stringify({
       downloadDir: downloadDir.value,
       term: term.value,
@@ -158,8 +195,9 @@ export const useSettingsStore = defineStore('settings', () => {
       highlightRules: highlightRules.value,
       autoCheckUpdates: autoCheckUpdates.value,
       skippedVersion: skippedVersion.value,
+      fileDetails: fileDetails.value,
     }))
   }, { deep: true })
 
-  return { downloadDir, term, backupPath, logDir, fontSize, panelWidth, highlightRules, autoCheckUpdates, skippedVersion, addHighlightRule, removeHighlightRule, zoom, resetZoom, zoomPercent }
+  return { downloadDir, term, backupPath, logDir, fontSize, panelWidth, highlightRules, autoCheckUpdates, skippedVersion, fileDetails, addHighlightRule, addLogLevelPresets, removeHighlightRule, zoom, resetZoom, zoomPercent }
 })

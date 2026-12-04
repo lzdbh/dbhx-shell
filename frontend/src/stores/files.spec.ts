@@ -44,7 +44,7 @@ const mock = vi.mocked(sftpApi)
 const mockLocal = vi.mocked(localApi)
 
 function entry(name: string, kind: FileEntry['kind'] = 'file'): FileEntry {
-  return { name, path: `/home/app/${name}`, kind, size: 14, mtime_ms: 1_700_000_000_000, mode: 0o644, owner: 'app', group: 'app' }
+  return { name, path: `/home/app/${name}`, kind, size: 14, mtime_ms: 1_700_000_000_000, mode: 0o644, uid: 1000, gid: 1000, owner: 'app', group: 'app' }
 }
 
 function listing(path: string, names: string[]): DirListing {
