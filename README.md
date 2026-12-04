@@ -3,7 +3,7 @@
 一个 Rust + Tauri v2 写的 SSH / SFTP 客户端：主机树、多标签终端、分屏与宫格、双栏文件面板、
 本机加密的凭据库，以及可选的「主机列表云端同步」（GitHub Gist / Gitee 代码片段，密文上传）。
 
-版本 `0.3.0`，日常在 Windows x64 上使用；安装包由 CI 产出（见下文 `release.yml`），Windows 包支持应用内更新，macOS 包未签名、未公证。
+版本 `0.4.0`，日常在 Windows x64 上使用；安装包由 CI 产出（见下文 `release.yml`），Windows 包支持应用内更新，macOS 包未签名、未公证。
 
 ## 能做什么
 
@@ -241,9 +241,10 @@ build.rs 里编 C，交叉 arm64 直接崩），存储层不引 `rusqlite/bundle
 
 ## 状态
 
-`0.3.0`：M0–M6（连接、终端、文件、外观与恢复、安全、telnet）、0.2.0 的跳板链、
-端口转发、系统钥匙串、SFTP 冲突/续传、离线备份，以及系统文件互拖都已落地；
-0.3.0 接入应用内自动更新（Windows NSIS、macOS 未签名、Linux AppImage）。
+`0.4.0`：终端新增多套配色方案与关键字字色高亮；文件面板可按权限、所有者、用户组
+查看远端文件。此前 0.3.0 已落地 M0–M6（连接、终端、文件、外观与恢复、安全、telnet）、
+0.2.0 的跳板链、端口转发、系统钥匙串、SFTP 冲突/续传、离线备份、系统文件互拖，
+并接入应用内自动更新（Windows NSIS、macOS 未签名、Linux AppImage）。
 云同步仍是「手动按钮可用、两家配置互不干扰」。已知限制与未验证项：
 
 - 安装包由 `release.yml` 在 CI 里产出；应用内自动更新已接入（Windows NSIS、macOS、Linux
