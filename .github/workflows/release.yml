@@ -292,12 +292,25 @@ jobs:
           printf '  %s\n' "${files[@]}"
           test "${#files[@]}" -ge 1
 
+          # actions/checkout 检出 tag 时，本地不保证有带注释的 tag 对象；
+          # `--notes-from-tag` 会静默退化成提交标题（0.4.0 实测）。显式拉一遍 tag，
+          # 确认它是 annotated tag，再把注释写成 notes 文件交给 gh。
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          if [ "$(git cat-file -t "refs/tags/$TAG")" != "tag" ]; then
+            echo "::error::tag $TAG 是轻量 tag，没有注释；请用 git tag -a 重建后再发"
+            exit 1
+          fi
+          notes="$RUNNER_TEMP/release-notes.md"
+          git tag -l --format='%(contents)' "$TAG" > "$notes"
+          test -s "$notes" || { echo "::error::tag $TAG 的注释为空"; exit 1; }
+
           # 重跑同一个 tag 时 Release 已存在：gh release create 会 404/422，
-          # 这里改成复用并覆盖同名资产。
+          # 这里改成复用并覆盖同名资产，正文也按 tag 注释刷新。
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber
+            gh release edit "$TAG" --notes-file "$notes"
           else
-            gh release create "$TAG" --draft=false --notes-from-tag "${files[@]}"
+            gh release create "$TAG" --draft=false --notes-file "$notes" "${files[@]}"
           fi
 
           # latest.json 等 Release 建好再生成：notes 直接取 Release 正文，
