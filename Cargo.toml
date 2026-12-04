@@ -36,7 +36,7 @@ rand = "0.9"
 # russh 默认后端是 aws-lc-rs，它会 links aws_lc_0_46_0 并在 build.rs 里编 C ——
 # 交叉 aarch64-pc-windows-msvc / aarch64-apple-darwin 的 `cargo check` 因此必须装
 # 目标平台 cmake+nasm+CC，CI 矩阵直接崩。改用纯 Rust 路径可控的 ring。
-russh = { version = "0.64", default-features = false, features = [
+russh = { version = "0.65", default-features = false, features = [
   "flate2",
   "ring",
   "rsa",

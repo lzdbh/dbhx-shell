@@ -326,7 +326,7 @@ impl russh::server::Handler for TestSession {
     async fn auth_publickey(
         &mut self,
         user: &str,
-        _key: &russh::keys::PublicKey,
+        _key: russh::server::VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
         self.note(|o| {
             o.auth_attempts
