@@ -382,7 +382,11 @@ fn to_entry(
 /// 读远端的一个小文本文件。失败（不存在、无权限、超时）一律返回 `None`：
 /// 名字解析是锦上添花，不能让它把列目录拖失败。
 async fn read_name_file(session: &SftpSession, path: &str) -> Option<String> {
-    let mut file = session.open(path.to_string()).await.ok()?.take(NAME_FILE_CAP);
+    let mut file = session
+        .open(path.to_string())
+        .await
+        .ok()?
+        .take(NAME_FILE_CAP);
     let mut buf = Vec::new();
     file.read_to_end(&mut buf).await.ok()?;
     // 用户名不是 UTF-8 的服务器极少；有损转换总比整块丢掉好
