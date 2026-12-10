@@ -19,6 +19,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useThemeStore } from '@/stores/theme'
 import { useTransfersStore } from '@/stores/transfers'
 import ContextMenu from '@/components/ContextMenu.vue'
+import AskModal from '@/components/AskModal.vue'
 import FilePane from '@/components/FilePane.vue'
 import TransferTray from '@/components/TransferTray.vue'
 import WindowControls from '@/components/WindowControls.vue'
@@ -412,7 +413,8 @@ let stopBridge: (() => void) | null = null
 let stopWatch: (() => void) | null = null
 
 onMounted(async () => {
-  stopBridge = await startEventBridge()
+  // 上传/下载的同名文件询问在这一窗回答：事件是广播的，主窗口的角色是主机密钥与口令
+  stopBridge = await startEventBridge('files')
   stopWatch = watch(() => transfers.runningBatches.length, (remaining) => {
     if (remaining > 0) return
     const job = pendingRefresh.value
@@ -586,6 +588,7 @@ onBeforeUnmount(() => {
       <!-- 右键菜单的浮层：文件窗口是另一个 webview，`App.vue` 里那个实例在这儿不存在，
            所以这一窗自己挂一个。 -->
       <ContextMenu />
+      <AskModal />
       <msgHolder />
     </a-layout>
   </a-config-provider>

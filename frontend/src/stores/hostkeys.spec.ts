@@ -93,7 +93,7 @@ describe('hostkeys store', () => {
 
   it('answers a transfer conflict with the batch-wide policy', async () => {
     const store = useHostkeysStore()
-    store.onTransferConflict({ request: 21, transfer_kind: 'upload', count: 3, samples: ['/srv/a'] })
+    store.onTransferConflict({ request: 21, connection: 3, transfer_kind: 'upload', count: 3, samples: ['/srv/a'] })
     expect(store.current?.kind).toBe('transfer')
     await store.answerTransferConflict('rename')
     expect(reply.replyConflict).toHaveBeenCalledWith(21, 'rename')
@@ -102,7 +102,7 @@ describe('hostkeys store', () => {
 
   it('cancelling a transfer conflict replies cancelled instead of a policy', async () => {
     const store = useHostkeysStore()
-    store.onTransferConflict({ request: 22, transfer_kind: 'download', count: 1, samples: ['C:/tmp/a'] })
+    store.onTransferConflict({ request: 22, connection: 3, transfer_kind: 'download', count: 1, samples: ['C:/tmp/a'] })
     await store.cancelTransferConflict()
     expect(reply.replyCancelled).toHaveBeenCalledWith(22)
     expect(reply.replyConflict).not.toHaveBeenCalled()

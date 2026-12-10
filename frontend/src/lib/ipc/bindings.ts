@@ -681,9 +681,12 @@ export type TransferBatchEnded = {
  *  一批传输里发现同名文件，等用户决定整批怎么处理。
  * 
  *  只带前几个路径（`samples`）用于展示；`count` 是完整数量。回答走 `request_reply`。
+ *  `connection` 是发起这次传输的面板：事件是广播的，前端各窗口用它认领
+ *  「这个冲突属于我这一窗」，否则每个开着的文件窗口都会弹同一个对话框。
  */
 export type TransferConflict = {
 	request: number,
+	connection: number,
 	transfer_kind: TransferKind,
 	count: number,
 	samples: string[],

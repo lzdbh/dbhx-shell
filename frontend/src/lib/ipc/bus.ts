@@ -10,6 +10,15 @@ import { useTransfersStore } from '../../stores/transfers'
 import { useUpdateStore } from '../../stores/update'
 
 /**
+ * 这一窗负责回答哪类询问。
+ *
+ * 事件是广播给所有 webview 的，而对话框只该在「发起操作的那一窗」弹：
+ * 上传/下载冲突属于文件窗口（`files`），主机密钥与私钥口令属于主窗口（`main`）。
+ * 不分工的话，两个窗口会各弹一个同样的框，先答的那个让另一个永远卡在队首。
+ */
+export type AskScope = 'main' | 'files'
+
+/**
  * 事件总线 ⇒ 各 store 的唯一接线处。
  *
  * 集中在这里有两个原因：
@@ -19,13 +28,32 @@ import { useUpdateStore } from '../../stores/update'
  *
  * 返回卸载函数：HMR 或测试里重复注册会让同一条事件被处理两次。
  */
-export async function startEventBridge(): Promise<() => void> {
+export async function startEventBridge(askScope: AskScope = 'main'): Promise<() => void> {
   const sessions = useSessionsStore()
   const files = useFilesStore()
   const hosts = useHostsStore()
   const hostkeys = useHostkeysStore()
   const transfers = useTransfersStore()
   const update = useUpdateStore()
+
+  const askListeners = askScope === 'main'
+    ? [
+        events.hostKeyPending.listen(({ payload }) => {
+          hostkeys.onHostKeyPending(payload)
+        }),
+        events.hostKeyConflict.listen(({ payload }) => {
+          hostkeys.onHostKeyConflict(payload)
+        }),
+        events.passphraseRequest.listen(({ payload }) => {
+          hostkeys.onPassphraseRequest(payload)
+        }),
+      ]
+    : [
+        events.transferConflict.listen(({ payload }) => {
+          // 只有持有这条连接的面板所在窗口认领；其余文件窗口安静放过
+          if (files.panel(payload.connection) !== undefined) hostkeys.onTransferConflict(payload)
+        }),
+      ]
 
   const unlisten = await Promise.all([
     events.termData.listen(({ payload }) => {
@@ -47,23 +75,11 @@ export async function startEventBridge(): Promise<() => void> {
     events.sftpCwdChanged.listen(({ payload }) => {
       files.onCwdChanged(payload.connection, payload.path)
     }),
-    events.hostKeyPending.listen(({ payload }) => {
-      hostkeys.onHostKeyPending(payload)
-    }),
-    events.hostKeyConflict.listen(({ payload }) => {
-      hostkeys.onHostKeyConflict(payload)
-    }),
-    events.passphraseRequest.listen(({ payload }) => {
-      hostkeys.onPassphraseRequest(payload)
-    }),
     events.transferProgress.listen(({ payload }) => {
       transfers.onProgress(payload)
     }),
     events.transferBatchEnded.listen(({ payload }) => {
       transfers.onBatchEnded(payload)
-    }),
-    events.transferConflict.listen(({ payload }) => {
-      hostkeys.onTransferConflict(payload)
     }),
     events.tunnelFailed.listen(({ payload }) => {
       message.error(`端口转发没能启动：${payload.message}`)
@@ -76,6 +92,7 @@ export async function startEventBridge(): Promise<() => void> {
     events.updateProgress.listen(({ payload }) => {
       update.onProgress(payload)
     }),
+    ...askListeners,
   ])
 
   return () => {

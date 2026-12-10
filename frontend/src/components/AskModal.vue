@@ -19,6 +19,23 @@ const presentedFp = ref('')
 const storedFp = ref('')
 const passphrase = ref('')
 
+// 询问是对当前操作的阻断，不能停在别的窗口后面：队列一前进就把本窗口提到最前。
+// 文件窗口在主窗口后面时，上传冲突曾经只能在任务栏里看到一闪。
+watch(() => hostkeys.current, (next) => {
+  if (next === null) return
+  void focusSelf()
+})
+
+async function focusSelf(): Promise<void> {
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window')
+    await getCurrentWindow().setFocus()
+  }
+  catch {
+    // 纯浏览器预览里没有 Tauri；没有窗口可提，交给用户自己点回来
+  }
+}
+
 /** 指纹是算出来的，异步；算出来之前先显示 base64 原文，别让对话框空着。 */
 watch(() => hostkeys.current, async (next: Ask | null) => {
   presentedFp.value = ''

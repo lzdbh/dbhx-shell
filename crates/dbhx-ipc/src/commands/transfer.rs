@@ -366,6 +366,7 @@ async fn resolve_conflicts(
                 &core.awaits,
                 BusEvent::TransferConflict(TransferConflict {
                     request: 0,
+                    connection,
                     transfer_kind: kind,
                     count: conflicts.len(),
                     samples,

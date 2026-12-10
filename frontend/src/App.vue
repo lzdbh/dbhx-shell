@@ -309,7 +309,7 @@ onMounted(async () => {
   // 活动跟踪：任何指针/键盘动作都把自动上锁往后推
   stopActivity = watchUserActivity(() => lock.activity())
   // 再先接事件后拉列表：拉列表期间到达的 term-data 否则会没人认领
-  stopBridge = await startEventBridge()
+  stopBridge = await startEventBridge('main')
   await Promise.all([sessions.refresh(), transfers.refresh(), hosts.refresh(), lock.refresh(), sync.refresh()])
   // 恢复**不自动拨号**：无人值守地往生产机连不是启动该做的事。
   // 只在「后端确实没有会话」时给一条提示，由用户决定重开哪些。

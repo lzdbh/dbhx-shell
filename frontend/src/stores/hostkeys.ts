@@ -17,7 +17,7 @@ export type Ask =
   | { kind: 'host_key', request: number, endpoint: HostKeyPending['endpoint'], presented: KnownHost }
   | { kind: 'passphrase', request: number, identityLabel: string }
   | { kind: 'conflict', endpoint: HostKeyConflict['endpoint'], stored: KnownHost, presented: KnownHost }
-  | { kind: 'transfer', request: number, transferKind: TransferKind, count: number, samples: string[] }
+  | { kind: 'transfer', request: number, connection: number, transferKind: TransferKind, count: number, samples: string[] }
 
 export const useHostkeysStore = defineStore('hostkeys', () => {
   const known = ref<KnownHost[]>([])
@@ -86,6 +86,7 @@ export const useHostkeysStore = defineStore('hostkeys', () => {
     asks.value.push({
       kind: 'transfer',
       request: event.request,
+      connection: event.connection,
       transferKind: event.transfer_kind,
       count: event.count,
       samples: event.samples,
