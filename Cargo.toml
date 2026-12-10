@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
 # tauri-plugin-updater 2.14 的 MSRV 是 1.90，跟着抬
 rust-version = "1.90"
