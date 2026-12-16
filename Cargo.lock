@@ -1176,6 +1176,7 @@ dependencies = [
  "dbhx-sync",
  "dbhx-testsrv",
  "dbhx-vault",
+ "rand 0.9.5",
  "rfd",
  "serde",
  "serde_json",

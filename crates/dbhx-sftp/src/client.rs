@@ -10,14 +10,15 @@
 //! 参考实现的 64 路并行对应这里的 `SftpOptions::max_inflight_ops`。
 
 use std::collections::HashMap;
+use std::io::SeekFrom;
 use std::sync::Arc;
 use std::time::Duration;
 
 use dbhx_model::{DirListing, FileEntry, FileKind};
 use dbhx_ssh::SubsystemStream;
 use russh_sftp::client::{Config, SftpSession};
-use russh_sftp::protocol::FileAttributes;
-use tokio::io::AsyncReadExt;
+use russh_sftp::protocol::{FileAttributes, OpenFlags};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::OnceCell;
 
 use crate::error::SftpError;
@@ -57,6 +58,14 @@ struct NameMaps {
 const NAME_LOAD_TIMEOUT: Duration = Duration::from_secs(3);
 /// passwd/group 是纯文本小文件；设上限防止某些环境把它做成管道或巨型文件。
 const NAME_FILE_CAP: u64 = 2 * 1024 * 1024;
+
+/// 一次有界读取的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRange {
+    pub size: u64,
+    pub data: Vec<u8>,
+    pub eof: bool,
+}
 
 /// 一个文件面板对应一条 SFTP 会话。
 ///
@@ -245,6 +254,148 @@ impl SftpClient {
         // 命令层紧接着就 browse，那条新文件可能还没在服务端落稳
         file.close().await.map_err(|e| remote_io(e, target))?;
         Ok(())
+    }
+
+    /// 读取远端文件的一段字节。`offset` 越界时返回空数据且 `eof=true`。
+    pub async fn read_file_range(
+        &self,
+        target: &str,
+        offset: u64,
+        max_bytes: usize,
+    ) -> Result<FileRange, SftpError> {
+        let meta = self
+            .session
+            .metadata(target.to_string())
+            .await
+            .map_err(|e| SftpError::classify(e, target.to_string()))?;
+        if meta.file_type() != russh_sftp::protocol::FileType::File {
+            return Err(SftpError::BadPath(target.to_string()));
+        }
+        let size = meta.size.unwrap_or(0);
+        if offset >= size {
+            return Ok(FileRange {
+                size,
+                data: Vec::new(),
+                eof: true,
+            });
+        }
+        let want = (size - offset).min(max_bytes as u64) as usize;
+        let mut file = self
+            .session
+            .open(target.to_string())
+            .await
+            .map_err(|e| SftpError::classify(e, target.to_string()))?;
+        if offset > 0 {
+            file.seek(SeekFrom::Start(offset))
+                .await
+                .map_err(|e| remote_io(e, target))?;
+        }
+        let mut data = Vec::with_capacity(want.min(64 * 1024));
+        let mut buf = vec![0u8; 32 * 1024];
+        while data.len() < want {
+            let take = (want - data.len()).min(buf.len());
+            let n = file
+                .read(&mut buf[..take])
+                .await
+                .map_err(|e| remote_io(e, target))?;
+            if n == 0 {
+                break;
+            }
+            data.extend_from_slice(&buf[..n]);
+        }
+        file.close().await.map_err(|e| remote_io(e, target))?;
+        let eof = offset.saturating_add(data.len() as u64) >= size;
+        Ok(FileRange { size, data, eof })
+    }
+
+    /// 原子写文件：先写同目录临时文件再 rename。
+    ///
+    /// `overwrite=false` 时目标已存在直接报错；覆盖时尽量沿用旧文件权限位（或显式 `mode`）。
+    /// 任何一步失败都会清理临时文件，不会在远端留下半截内容或垃圾文件。
+    pub async fn write_file_atomic(
+        &self,
+        target: &str,
+        bytes: &[u8],
+        overwrite: bool,
+        mode: Option<u32>,
+    ) -> Result<u64, SftpError> {
+        let existing = match self.session.metadata(target.to_string()).await {
+            Ok(attrs) => Some(attrs),
+            Err(e) => match SftpError::classify(e, target.to_string()) {
+                SftpError::NotFound(_) => None,
+                other => return Err(other),
+            },
+        };
+        if let Some(attrs) = &existing {
+            if attrs.file_type() == russh_sftp::protocol::FileType::Dir {
+                return Err(SftpError::AlreadyExists(target.to_string()));
+            }
+            if !overwrite {
+                return Err(SftpError::AlreadyExists(target.to_string()));
+            }
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let temp = format!(
+            "{}.dbhx-tmp-{}-{}",
+            target.trim_end_matches('/'),
+            std::process::id(),
+            stamp
+        );
+        let written: Result<(), SftpError> = async {
+            let mut file = self
+                .session
+                .open_with_flags(
+                    temp.clone(),
+                    OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE,
+                )
+                .await
+                .map_err(|e| SftpError::classify(e, temp.clone()))?;
+            file.write_all(bytes)
+                .await
+                .map_err(|e| remote_io(e, &temp))?;
+            file.flush().await.map_err(|e| remote_io(e, &temp))?;
+            file.close().await.map_err(|e| remote_io(e, &temp))?;
+            Ok(())
+        }
+        .await;
+        if let Err(e) = written {
+            let _ = self.session.remove_file(temp.clone()).await;
+            return Err(e);
+        }
+        let desired = mode.or_else(|| {
+            existing
+                .as_ref()
+                .and_then(|a| a.permissions.map(|p| p & 0o7777))
+        });
+        if let Some(m) = desired {
+            if let Err(e) = self.set_mode(&temp, m).await {
+                let _ = self.session.remove_file(temp.clone()).await;
+                return Err(e);
+            }
+        }
+        let moved = match self.session.rename(temp.clone(), target.to_string()).await {
+            Ok(()) => Ok(()),
+            Err(first) => {
+                if existing.is_some() {
+                    // 部分服务端 rename 不覆盖已有目标：删掉旧目标再移（两次调用之间有极短空窗）
+                    let _ = self.session.remove_file(target.to_string()).await;
+                    match self.session.rename(temp.clone(), target.to_string()).await {
+                        Ok(()) => Ok(()),
+                        Err(e) => Err(SftpError::classify(e, target.to_string())),
+                    }
+                } else {
+                    Err(SftpError::classify(first, target.to_string()))
+                }
+            }
+        };
+        if let Err(e) = moved {
+            let _ = self.session.remove_file(temp.clone()).await;
+            return Err(e);
+        }
+        Ok(bytes.len() as u64)
     }
 
     /// 改权限位（SETATTRS），等价于 chmod。

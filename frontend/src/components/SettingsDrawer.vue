@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import type { Component } from 'vue'
 import { message } from 'ant-design-vue'
 import {
+  ApiOutlined,
   BgColorsOutlined,
   CloudDownloadOutlined,
   CloudSyncOutlined,
@@ -13,6 +14,7 @@ import {
 } from '@ant-design/icons-vue'
 
 import { formatSize, formatTime } from '@/lib/format'
+import McpSettings from '@/components/McpSettings.vue'
 import type { HighlightRule } from '@/lib/terminal/highlight'
 import { clipboardApi, localApi, vaultApi } from '@/lib/ipc/client'
 import type { ProviderKind } from '@/lib/ipc/bindings'
@@ -111,7 +113,7 @@ const IDLE_OPTIONS = [
 
 const PRIMARY_COLORS = ['#1677ff', '#13a8a8', '#722ed1', '#d4380d', '#389e0d']
 
-type SectionKey = 'appearance' | 'terminal' | 'files' | 'security' | 'sync' | 'credentials' | 'about'
+type SectionKey = 'appearance' | 'terminal' | 'files' | 'security' | 'mcp' | 'sync' | 'credentials' | 'about'
 
 /**
  * 左侧导航的七节。
@@ -124,6 +126,7 @@ const SECTIONS: { key: SectionKey, label: string, icon: Component }[] = [
   { key: 'terminal', label: '终端', icon: CodeOutlined },
   { key: 'files', label: '文件', icon: FolderOpenOutlined },
   { key: 'security', label: '安全', icon: LockOutlined },
+  { key: 'mcp', label: 'MCP', icon: ApiOutlined },
   { key: 'sync', label: '同步', icon: CloudSyncOutlined },
   { key: 'credentials', label: '凭据', icon: KeyOutlined },
   { key: 'about', label: '关于', icon: CloudDownloadOutlined },
@@ -925,8 +928,17 @@ function splitPattern(pattern: string): { host: string, port: number } {
         </div>
       </section>
 
-      <section v-show="active === 'sync'" class="group">
+      <section v-show="active === 'mcp'" class="group">
         <h3 class="group-title">
+          MCP 服务
+        </h3>
+        <p class="group-sub">
+          让本机 AI 工具（Qoder / WorkBuddy / Trae / OpenCode 等）按权限操作已开通的主机
+        </p>
+        <McpSettings />
+      </section>
+
+      <section v-show="active === 'sync'" class="group">        <h3 class="group-title">
           同步
         </h3>
         <p class="group-sub">

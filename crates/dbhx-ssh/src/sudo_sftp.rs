@@ -67,7 +67,7 @@ pub const MAX_PASSWORD_BYTES: usize = 1024;
 ///
 /// 长度固定、纯 ASCII、不与任何 SFTP 报文的前缀重样（报文头第一个字节是 4 字节
 /// 长度的首字节，取值范围只有 0x00–0x7F 这一小截），所以拿它做子串搜索不会误判。
-const READY_MARKER_TEXT: &str = "DBHX-ELEVATE-OK";
+pub const READY_MARKER_TEXT: &str = "DBHX-ELEVATE-OK";
 const READY_MARKER: &[u8] = READY_MARKER_TEXT.as_bytes();
 
 /// 提权通道上远端 shell 看到的终端类型。`dumb` 让 shell 不往线里塞 ANSI 序列；
@@ -82,6 +82,27 @@ const SFTP_SERVER_PROBE: &str = "srv=/usr/lib/openssh/sftp-server; \
      for c in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server \
        /usr/libexec/sftp-server /usr/lib/sftp-server; \
      do [ -x \"$c\" ] && srv=\"$c\" && break; done; ";
+
+/// 组装**提权 exec**（任意命令）的命令串。与 [`build_exec_command`] 同一套 askpass /
+/// 临时文件 / 就绪标记约定，只是最终由提权后的 `sh -c` 执行用户命令而不是起 sftp-server。
+///
+/// 用户命令通过 `shell_quote` 作为位置参数 `$0` 交给提权后的 `sh -c`，不拼进 sudo 命令行；
+/// 口令依旧不进命令串，由通道第一行 stdin 送入。
+pub fn build_sudo_exec_command(sudo_user: &str, command: &str) -> String {
+    let user = shell_quote(sudo_user);
+    let cmd = shell_quote(command);
+    format!(
+        "IFS= read -r pw; \
+         d=$(mktemp -d) || {{ echo 'dbhx-elevate: cannot create temp dir'; exit 78; }}; \
+         chmod 700 \"$d\"; \
+         printf %s \"$pw\" > \"$d/pw\"; pw=; chmod 600 \"$d/pw\"; \
+         printf '#!/bin/sh\\nc=$(cat \"$d/pw\" 2>/dev/null); rm -rf \"$d\"; printf %s \"$c\"\\n' \
+           > \"$d/askpass\"; chmod 700 \"$d/askpass\"; \
+         SUDO_ASKPASS=\"$d/askpass\" sudo -k -A -u {user} \
+           sh -c 'echo {READY_MARKER_TEXT}; exec sh -c \"$0\"' {cmd}; \
+         rc=$?; rm -rf \"$d\"; exit \"$rc\""
+    )
+}
 
 /// 把参数包进单引号，内部单引号换成 shell 惯写法 `'\''`。
 ///

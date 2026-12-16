@@ -33,7 +33,7 @@ pub mod plan;
 pub mod resume;
 pub mod transfer;
 
-pub use client::{sort_entries, SftpClient, SftpOptions};
+pub use client::{sort_entries, FileRange, SftpClient, SftpOptions};
 pub use error::SftpError;
 pub use follow::{Blacklist, CwdSource, Decision, FollowGate, Hold};
 pub use plan::{expand_local, expand_remote, expand_remote_paths, Lister, Plan, Task};

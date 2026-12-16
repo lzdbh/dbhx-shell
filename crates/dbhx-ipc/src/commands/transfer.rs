@@ -18,6 +18,12 @@ use dbhx_sftp::{expand_local, expand_remote_paths, path, Plan, SftpClient, SftpC
 use crate::events::{BusEvent, TransferConflict};
 use crate::state::{Core, DragStage, UserAnswer};
 
+/// 一批已启动、可同步等待结果的传输。
+pub struct StartedTransfer {
+    pub batch: u32,
+    pub done: tokio::sync::watch::Receiver<Option<crate::events::TransferBatchEnded>>,
+}
+
 /// 下载：远端勾选的若干项 → 本机目录。相对路径按面板当前目录解析。
 pub async fn download_impl(
     core: &Arc<Core>,
@@ -26,6 +32,20 @@ pub async fn download_impl(
     local_dir: String,
     policy: Option<ConflictPolicy>,
 ) -> Result<u32, IpcError> {
+    Ok(
+        download_tracked_impl(core, connection, targets, local_dir, policy)
+            .await?
+            .batch,
+    )
+}
+
+pub async fn download_tracked_impl(
+    core: &Arc<Core>,
+    connection: u32,
+    targets: Vec<String>,
+    local_dir: String,
+    policy: Option<ConflictPolicy>,
+) -> Result<StartedTransfer, IpcError> {
     core.require_unlocked()?;
     if targets.is_empty() {
         return Err(nothing_selected());
@@ -71,6 +91,20 @@ pub async fn upload_impl(
     remote_dir: Option<String>,
     policy: Option<ConflictPolicy>,
 ) -> Result<u32, IpcError> {
+    Ok(
+        upload_tracked_impl(core, connection, local_paths, remote_dir, policy)
+            .await?
+            .batch,
+    )
+}
+
+pub async fn upload_tracked_impl(
+    core: &Arc<Core>,
+    connection: u32,
+    local_paths: Vec<String>,
+    remote_dir: Option<String>,
+    policy: Option<ConflictPolicy>,
+) -> Result<StartedTransfer, IpcError> {
     core.require_unlocked()?;
     if local_paths.is_empty() {
         return Err(nothing_selected());
@@ -300,7 +334,7 @@ fn start(
     connection: u32,
     plan: Plan,
     kind: TransferKind,
-) -> Result<u32, IpcError> {
+) -> Result<StartedTransfer, IpcError> {
     // 锁屏期间不开新的传输批次（在跑的由覆盖层之下继续，锁不抽走已有连接）。
     core.require_unlocked()?;
     if plan.is_empty() {
@@ -318,7 +352,8 @@ fn start(
         SftpCopier::new(client.session(), kind, core.engine.options().chunk_size)
             .with_resume(journal, core.panel_scope(connection).unwrap_or_default()),
     );
-    Ok(core.start_batch(connection, copier, plan))
+    let (batch, done) = core.start_batch_watched(connection, copier, plan);
+    Ok(StartedTransfer { batch, done })
 }
 
 fn nothing_selected() -> IpcError {
@@ -390,6 +425,11 @@ async fn resolve_conflicts(
 
     match policy {
         ConflictPolicy::Overwrite | ConflictPolicy::Ask => Ok(plan),
+        ConflictPolicy::Fail => Err(IpcError::new(
+            ErrorCode::AlreadyExists,
+            "目标位置存在同名文件（conflict=fail）",
+            false,
+        )),
         ConflictPolicy::Skip => {
             drop_conflicts(&mut plan, &conflicts, kind);
             if plan.tasks.is_empty() {

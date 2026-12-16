@@ -7,6 +7,7 @@
 pub mod clipboard;
 pub mod local;
 pub mod log;
+pub mod mcp;
 pub mod session;
 pub mod sftp;
 pub mod sync;

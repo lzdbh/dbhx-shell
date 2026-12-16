@@ -39,6 +39,8 @@ pub enum LeaseKind {
     Probe,
     /// 端口转发。只要隧道还在跑，这条 lease 就不还——连接因此不会被 idle park 回收。
     Tunnel,
+    /// MCP 工具调用（exec / 文件操作 / 传输）。与 Shell 区分只为诊断与日志。
+    Mcp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

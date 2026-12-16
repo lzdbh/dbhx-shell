@@ -258,6 +258,337 @@ impl Exec {
         }
         Ok(out)
     }
+
+    /// 有界收集：最多 `max_bytes`（stdout/stderr 各自计）与 `limit` 时间。
+    ///
+    /// 给自动调用方（MCP 等）用：普通 `run_to_end` 无上限，恶意或失控的输出能打爆内存，
+    /// 卡住的命令也永远不返回。到上限或超时后主动关通道并如实报告 `truncated` / `timed_out`。
+    pub async fn run_bounded(
+        mut self,
+        max_bytes: usize,
+        limit: Duration,
+    ) -> Result<ExecOutcome, SshError> {
+        let mut out = ExecOutput::default();
+        let mut truncated = false;
+        let mut timed_out = false;
+        let deadline = tokio::time::Instant::now() + limit;
+        while let Some(chunk) = self.0.early.pop_front() {
+            if absorb_capped(&mut out, chunk, max_bytes) {
+                truncated = true;
+                break;
+            }
+        }
+        if !truncated {
+            loop {
+                let msg = match tokio::time::timeout_at(deadline, self.0.read.wait()).await {
+                    Ok(Some(msg)) => msg,
+                    Ok(None) => break,
+                    Err(_) => {
+                        timed_out = true;
+                        break;
+                    }
+                };
+                match msg {
+                    ChannelMsg::Data { data } => {
+                        if append_capped(&mut out.stdout, &data, max_bytes) {
+                            truncated = true;
+                            break;
+                        }
+                    }
+                    ChannelMsg::ExtendedData { ext: 1, data } => {
+                        if append_capped(&mut out.stderr, &data, max_bytes) {
+                            truncated = true;
+                            break;
+                        }
+                    }
+                    ChannelMsg::ExtendedData { data, .. } => {
+                        if append_capped(&mut out.stdout, &data, max_bytes) {
+                            truncated = true;
+                            break;
+                        }
+                    }
+                    ChannelMsg::ExitStatus { exit_status } => out.exit_status = Some(exit_status),
+                    ChannelMsg::ExitSignal { signal_name, .. } => {
+                        out.exit_signal = Some(format!("{signal_name:?}"))
+                    }
+                    ChannelMsg::OpenFailure(f) => {
+                        return Err(SshError::Russh(russh::Error::ChannelOpenFailure(f)))
+                    }
+                    ChannelMsg::Eof | ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+        }
+        if truncated || timed_out {
+            let _ = self.0.close().await;
+        }
+        Ok(ExecOutcome {
+            output: out,
+            timed_out,
+            truncated,
+        })
+    }
+
+    /// 提权 exec 的有界收集：找到 `marker` 前收到的字节都当作 sudo/远端喊话（最多留 64KB），
+    /// 标记之后才是命令输出。超时/截断语义与 [`run_bounded`](Self::run_bounded) 一致。
+    ///
+    /// 口令与 EOF 由调用方在调用本方法前写入通道；标记永远不该出现在命令输出之前，
+    /// 如果通道在标记出现前关闭，`ready=false`，调用方用 `pre_marker` 翻译失败原因。
+    pub async fn run_sudo_bounded(
+        mut self,
+        marker: &[u8],
+        max_bytes: usize,
+        limit: Duration,
+    ) -> Result<ElevatedExecOutcome, SshError> {
+        let deadline = tokio::time::Instant::now() + limit;
+        let mut out = ExecOutput::default();
+        let mut pre_stdout: Vec<u8> = Vec::new();
+        let mut pre_stderr: Vec<u8> = Vec::new();
+        let mut ready = false;
+        let mut timed_out = false;
+        let mut truncated = false;
+
+        while let Some(chunk) = self.0.early.pop_front() {
+            let stop = match chunk {
+                Chunk::Stdout(bytes) => feed_sudo_stdout(
+                    &bytes,
+                    marker,
+                    &mut pre_stdout,
+                    &mut out,
+                    &mut ready,
+                    max_bytes,
+                    &mut truncated,
+                ),
+                Chunk::Stderr(bytes) => feed_sudo_stderr(
+                    &bytes,
+                    &mut pre_stderr,
+                    &mut out,
+                    ready,
+                    max_bytes,
+                    &mut truncated,
+                ),
+                Chunk::Other { data, .. } => feed_sudo_stdout(
+                    &data,
+                    marker,
+                    &mut pre_stdout,
+                    &mut out,
+                    &mut ready,
+                    max_bytes,
+                    &mut truncated,
+                ),
+                Chunk::ExitStatus(code) => {
+                    out.exit_status = Some(code);
+                    false
+                }
+                Chunk::ExitSignal(signal) => {
+                    out.exit_signal = Some(signal);
+                    false
+                }
+                Chunk::WindowAdjusted { .. } | Chunk::Control(_) => false,
+            };
+            if stop {
+                break;
+            }
+        }
+
+        if !truncated {
+            loop {
+                let msg = match tokio::time::timeout_at(deadline, self.0.read.wait()).await {
+                    Ok(Some(msg)) => msg,
+                    Ok(None) => break,
+                    Err(_) => {
+                        timed_out = true;
+                        break;
+                    }
+                };
+                let stop = match msg {
+                    ChannelMsg::Data { data } => feed_sudo_stdout(
+                        &data,
+                        marker,
+                        &mut pre_stdout,
+                        &mut out,
+                        &mut ready,
+                        max_bytes,
+                        &mut truncated,
+                    ),
+                    ChannelMsg::ExtendedData { ext: 1, data } => feed_sudo_stderr(
+                        &data,
+                        &mut pre_stderr,
+                        &mut out,
+                        ready,
+                        max_bytes,
+                        &mut truncated,
+                    ),
+                    ChannelMsg::ExtendedData { data, .. } => feed_sudo_stdout(
+                        &data,
+                        marker,
+                        &mut pre_stdout,
+                        &mut out,
+                        &mut ready,
+                        max_bytes,
+                        &mut truncated,
+                    ),
+                    ChannelMsg::ExitStatus { exit_status } => {
+                        out.exit_status = Some(exit_status);
+                        false
+                    }
+                    ChannelMsg::ExitSignal { signal_name, .. } => {
+                        out.exit_signal = Some(format!("{signal_name:?}"));
+                        false
+                    }
+                    ChannelMsg::OpenFailure(f) => {
+                        return Err(SshError::Russh(russh::Error::ChannelOpenFailure(f)))
+                    }
+                    ChannelMsg::Eof | ChannelMsg::Close => break,
+                    _ => false,
+                };
+                if stop {
+                    break;
+                }
+            }
+        }
+        if truncated || timed_out {
+            let _ = self.0.close().await;
+        }
+        let mut pre_marker = String::from_utf8_lossy(&pre_stdout).into_owned();
+        let err_text = String::from_utf8_lossy(&pre_stderr);
+        if !err_text.trim().is_empty() {
+            if !pre_marker.trim().is_empty() {
+                pre_marker.push('\n');
+            }
+            pre_marker.push_str(&err_text);
+        }
+        Ok(ElevatedExecOutcome {
+            output: out,
+            timed_out,
+            truncated,
+            ready,
+            pre_marker,
+        })
+    }
+}
+
+/// 提权 exec 的有界收集结果。
+pub struct ElevatedExecOutcome {
+    /// 标记之后收到的命令输出
+    pub output: ExecOutput,
+    pub timed_out: bool,
+    pub truncated: bool,
+    /// 是否见到了提权就绪标记
+    pub ready: bool,
+    /// 标记之前收到的文本（sudo 报错等），最多 64KB
+    pub pre_marker: String,
+}
+
+fn find_line_marker(heard: &[u8], marker: &[u8]) -> Option<usize> {
+    if marker.is_empty() || heard.len() < marker.len() {
+        return None;
+    }
+    heard
+        .windows(marker.len())
+        .enumerate()
+        .find(|(i, w)| **w == *marker && (*i == 0 || heard[*i - 1] == b'\n'))
+        .map(|(i, _)| i)
+}
+
+/// 提权 exec 的 stdout 分片：标记前累积并查找行首标记，找到后把标记之后的字节记为输出。
+fn feed_sudo_stdout(
+    bytes: &[u8],
+    marker: &[u8],
+    pre_stdout: &mut Vec<u8>,
+    out: &mut ExecOutput,
+    ready: &mut bool,
+    max: usize,
+    truncated: &mut bool,
+) -> bool {
+    const PRE_CAP: usize = 64 * 1024;
+    if *ready {
+        if append_capped(&mut out.stdout, bytes, max) {
+            *truncated = true;
+            return true;
+        }
+        return false;
+    }
+    if pre_stdout.len() < PRE_CAP {
+        let take = (PRE_CAP - pre_stdout.len()).min(bytes.len());
+        pre_stdout.extend_from_slice(&bytes[..take]);
+    }
+    if let Some(pos) = find_line_marker(pre_stdout, marker) {
+        let mut rest = pos + marker.len();
+        if rest < pre_stdout.len() && pre_stdout[rest] == b'\r' {
+            rest += 1;
+        }
+        if rest < pre_stdout.len() && pre_stdout[rest] == b'\n' {
+            rest += 1;
+        }
+        let tail = pre_stdout[rest..].to_vec();
+        pre_stdout.clear();
+        *ready = true;
+        if append_capped(&mut out.stdout, &tail, max) {
+            *truncated = true;
+            return true;
+        }
+    }
+    false
+}
+
+fn feed_sudo_stderr(
+    bytes: &[u8],
+    pre_stderr: &mut Vec<u8>,
+    out: &mut ExecOutput,
+    ready: bool,
+    max: usize,
+    truncated: &mut bool,
+) -> bool {
+    const PRE_CAP: usize = 64 * 1024;
+    if ready {
+        if append_capped(&mut out.stderr, bytes, max) {
+            *truncated = true;
+            return true;
+        }
+        return false;
+    }
+    if pre_stderr.len() < PRE_CAP {
+        let take = (PRE_CAP - pre_stderr.len()).min(bytes.len());
+        pre_stderr.extend_from_slice(&bytes[..take]);
+    }
+    false
+}
+
+/// 把字节追加进目标，超过上限就截断，返回是否发生截断。
+fn append_capped(dst: &mut Vec<u8>, bytes: &[u8], max: usize) -> bool {
+    let remain = max.saturating_sub(dst.len());
+    if bytes.len() > remain {
+        dst.extend_from_slice(&bytes[..remain]);
+        true
+    } else {
+        dst.extend_from_slice(bytes);
+        false
+    }
+}
+
+fn absorb_capped(out: &mut ExecOutput, chunk: Chunk, max: usize) -> bool {
+    match chunk {
+        Chunk::Stdout(bytes) => append_capped(&mut out.stdout, &bytes, max),
+        Chunk::Stderr(bytes) => append_capped(&mut out.stderr, &bytes, max),
+        Chunk::Other { data, .. } => append_capped(&mut out.stdout, &data, max),
+        Chunk::ExitStatus(code) => {
+            out.exit_status = Some(code);
+            false
+        }
+        Chunk::ExitSignal(signal) => {
+            out.exit_signal = Some(signal);
+            false
+        }
+        Chunk::WindowAdjusted { .. } | Chunk::Control(_) => false,
+    }
+}
+
+/// 有界收集的结果：输出 + 为什么提前停下。
+pub struct ExecOutcome {
+    pub output: ExecOutput,
+    pub timed_out: bool,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Default)]

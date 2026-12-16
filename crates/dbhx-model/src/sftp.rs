@@ -76,6 +76,8 @@ pub enum ConflictPolicy {
     Overwrite,
     Skip,
     Rename,
+    /// 有冲突就报错，不询问也不覆盖。给自动调用方用（MCP）。
+    Fail,
 }
 
 /// 传输状态是**终态即停止**的：`Failed`/`Completed`/`Cancelled` 之后不再有该 id 的事件。

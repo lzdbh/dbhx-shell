@@ -641,3 +641,79 @@ async fn upload_resumes_from_the_journal_offset() {
     );
     server.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_file_range_and_atomic_write_round_trip() {
+    let server = started().await;
+    let (_transport, client) = sftp(&server).await;
+
+    let head = tokio::time::timeout(BUDGET, client.read_file_range("/home/app/readme.md", 0, 5))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(head.data, b"hello");
+    assert_eq!(head.size, 11);
+    assert!(!head.eof);
+
+    let tail = tokio::time::timeout(BUDGET, client.read_file_range("/home/app/readme.md", 6, 64))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tail.data, b"sftp\n");
+    assert!(tail.eof, "读到文件末尾必须给出 eof");
+
+    let beyond = client
+        .read_file_range("/home/app/readme.md", 100, 16)
+        .await
+        .unwrap();
+    assert!(beyond.data.is_empty() && beyond.eof);
+
+    let dir_err = client
+        .read_file_range("/home/app", 0, 16)
+        .await
+        .unwrap_err();
+    assert!(matches!(dir_err, SftpError::BadPath(_)), "{dir_err:?}");
+
+    let written = client
+        .write_file_atomic("/home/app/agent.txt", b"line1\n", false, None)
+        .await
+        .unwrap();
+    assert_eq!(written, 6);
+    let back = client
+        .read_file_range("/home/app/agent.txt", 0, 64)
+        .await
+        .unwrap();
+    assert_eq!(back.data, b"line1\n");
+
+    let conflict = client
+        .write_file_atomic("/home/app/agent.txt", b"x", false, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(conflict, SftpError::AlreadyExists(_)),
+        "{conflict:?}"
+    );
+
+    client
+        .write_file_atomic("/home/app/agent.txt", b"line2\n", true, Some(0o600))
+        .await
+        .unwrap();
+    let replaced = client
+        .read_file_range("/home/app/agent.txt", 0, 64)
+        .await
+        .unwrap();
+    assert_eq!(replaced.data, b"line2\n");
+    let meta = client.stat("/home/app/agent.txt").await.unwrap();
+    assert_eq!(meta.mode, Some(0o600), "显式 mode 必须落到目标文件上");
+
+    // 临时文件不能留在远端
+    let names: Vec<String> = client
+        .read_dir("/home/app")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert!(!names.iter().any(|n| n.contains(".dbhx-tmp-")), "{names:?}");
+    server.shutdown().await;
+}

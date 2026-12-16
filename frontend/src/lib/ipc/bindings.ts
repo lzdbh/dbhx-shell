@@ -57,8 +57,12 @@ export const commands = {
 	sftpClose: (connection: number) => typedError<null, IpcError>(__TAURI_INVOKE("plugin:dbhx|sftp_close", { connection })),
 	sftpSetFollowing: (connection: number, following: boolean) => typedError<SftpFollowed, IpcError>(__TAURI_INVOKE("plugin:dbhx|sftp_set_following", { connection, following })),
 	sftpSetEditing: (connection: number, editing: boolean) => typedError<SftpFollowed, IpcError>(__TAURI_INVOKE("plugin:dbhx|sftp_set_editing", { connection, editing })),
-	sftpDownload: (connection: number, targets: string[], localDir: string, policy: "ask" | "overwrite" | "skip" | "rename" | null) => typedError<number, IpcError>(__TAURI_INVOKE("plugin:dbhx|sftp_download", { connection, targets, localDir, policy })),
-	sftpUpload: (connection: number, localPaths: string[], remoteDir: string | null, policy: "ask" | "overwrite" | "skip" | "rename" | null) => typedError<number, IpcError>(__TAURI_INVOKE("plugin:dbhx|sftp_upload", { connection, localPaths, remoteDir, policy })),
+	sftpDownload: (connection: number, targets: string[], localDir: string, policy: "ask" | "overwrite" | "skip" | "rename" | 
+/**  有冲突就报错，不询问也不覆盖。给自动调用方用（MCP）。 */
+"fail" | null) => typedError<number, IpcError>(__TAURI_INVOKE("plugin:dbhx|sftp_download", { connection, targets, localDir, policy })),
+	sftpUpload: (connection: number, localPaths: string[], remoteDir: string | null, policy: "ask" | "overwrite" | "skip" | "rename" | 
+/**  有冲突就报错，不询问也不覆盖。给自动调用方用（MCP）。 */
+"fail" | null) => typedError<number, IpcError>(__TAURI_INVOKE("plugin:dbhx|sftp_upload", { connection, localPaths, remoteDir, policy })),
 	sftpStageDrag: (connection: number, targets: string[], id: number) => typedError<StagedDrag, IpcError>(__TAURI_INVOKE("plugin:dbhx|sftp_stage_drag", { connection, targets, id })),
 	sftpDragCleanup: (id: number) => typedError<null, IpcError>(__TAURI_INVOKE("plugin:dbhx|sftp_drag_cleanup", { id })),
 	transferCancel: (batch: number) => typedError<null, IpcError>(__TAURI_INVOKE("plugin:dbhx|transfer_cancel", { batch })),
@@ -110,12 +114,29 @@ export const commands = {
 	 *  macOS/Linux 在换完包后立即重启。
 	 */
 	updateInstall: () => typedError<null, IpcError>(__TAURI_INVOKE("plugin:dbhx|update_install")),
+	mcpStatus: () => __TAURI_INVOKE<McpStatus>("plugin:dbhx|mcp_status"),
+	mcpSetEnabled: (enabled: boolean) => typedError<McpStatus, IpcError>(__TAURI_INVOKE("plugin:dbhx|mcp_set_enabled", { enabled })),
+	mcpSetGlobalMode: (mode: McpMode) => typedError<McpStatus, IpcError>(__TAURI_INVOKE("plugin:dbhx|mcp_set_global_mode", { mode })),
+	mcpSetAutoLaunch: (autoLaunch: boolean) => typedError<McpStatus, IpcError>(__TAURI_INVOKE("plugin:dbhx|mcp_set_auto_launch", { autoLaunch })),
+	mcpSetHostPolicy: (hostId: string, enabled: boolean, mode: HostMcpMode) => typedError<McpStatus, IpcError>(__TAURI_INVOKE("plugin:dbhx|mcp_set_host_policy", { hostId, enabled, mode })),
+	mcpResetToken: () => typedError<McpStatus, IpcError>(__TAURI_INVOKE("plugin:dbhx|mcp_reset_token")),
+	/**  回答 MCP 危险操作的应用内确认。 */
+	mcpConfirmReply: (request: number, allow: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("plugin:dbhx|mcp_confirm_reply", { request, allow })),
+	/**
+	 *  回答 MCP 的 sudo 提权询问：`Some(口令)` 表示允许并提权，`None`/空串表示拒绝。
+	 *  口令在这里立刻封进 `Zeroizing`，只活到这次提权通道建立完成为止。
+	 */
+	mcpSudoReply: (request: number, password: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("plugin:dbhx|mcp_sudo_reply", { request, password })),
+	mcpConfigSnippet: (client: string) => __TAURI_INVOKE<McpSnippet>("plugin:dbhx|mcp_config_snippet", { client }),
 };
 
 /** Events */
 export const events = {
 	hostKeyConflict: makeEvent<HostKeyConflict>("plugin:dbhx:host-key-conflict"),
 	hostKeyPending: makeEvent<HostKeyPending>("plugin:dbhx:host-key-pending"),
+	mcpActivity: makeEvent<McpActivity>("plugin:dbhx:mcp-activity"),
+	mcpConfirmRequest: makeEvent<McpConfirmRequest>("plugin:dbhx:mcp-confirm-request"),
+	mcpSudoRequest: makeEvent<McpSudoRequest>("plugin:dbhx:mcp-sudo-request"),
 	passphraseRequest: makeEvent<PassphraseRequest>("plugin:dbhx:passphrase-request"),
 	sessionCwd: makeEvent<SessionCwd>("plugin:dbhx:session-cwd"),
 	sessionEnded: makeEvent<SessionEnded>("plugin:dbhx:session-ended"),
@@ -167,7 +188,9 @@ export type BatchInfo = {
 export type ByteBlob = string;
 
 /**  同名文件的处理方式。`Ask` 会让后端弹一次请求，前端的选择对整批生效。 */
-export type ConflictPolicy = "ask" | "overwrite" | "skip" | "rename";
+export type ConflictPolicy = "ask" | "overwrite" | "skip" | "rename" | 
+/**  有冲突就报错，不询问也不覆盖。给自动调用方用（MCP）。 */
+"fail";
 
 /**  统一的会话建立参数：本地 PTY 与 SSH 共用一个入口。 */
 export type ConnectSpec = {
@@ -352,6 +375,9 @@ export type HostKeyPending = {
 	presented: KnownHost,
 };
 
+/**  单个主机的权限档位；`Inherit` 跟随全局。 */
+export type HostMcpMode = "inherit" | "readonly" | "readwrite" | "full";
+
 export type IdentityId = string;
 
 /**  一条身份的可外显信息。私钥内容、密文引用都不在这里。 */
@@ -431,6 +457,100 @@ export type LockStatus = {
 export type LogSummary = {
 	path: string,
 	bytes: number,
+};
+
+/**  MCP 活动提示。工具调用在界面上的可见性只靠它（不开终端 tab、不弹通知）。 */
+export type McpActivity = {
+	/**  本次调用的服务端递增编号：started 与 finished 靠它配对 */
+	call: number,
+	client: string,
+	tool: string,
+	host_id: string | null,
+	host_label: string | null,
+	summary: string,
+	phase: McpActivityPhase,
+	ok: boolean | null,
+	message: string | null,
+	at_ms: number,
+};
+
+/**  MCP 工具调用的开始/结束阶段。 */
+export type McpActivityPhase = "started" | "finished";
+
+/**
+ *  MCP 危险操作等待用户在应用内确认（读写档）。
+ * 
+ *  回答走 `mcp_confirm_reply`；超时或拒绝一律不放行。
+ */
+export type McpConfirmRequest = {
+	request: number,
+	client: string,
+	host_id: string,
+	host_label: string,
+	tool: string,
+	summary: string,
+	reason: string,
+};
+
+/**  状态里单个主机的策略投影。 */
+export type McpHostView = {
+	host_id: string,
+	label: string,
+	protocol: Protocol,
+	/**  `user@host:port` 的展示串 */
+	endpoint: string,
+	enabled: boolean,
+	mode: HostMcpMode,
+	effective_mode: McpMode | null,
+};
+
+/**  全局权限档位。 */
+export type McpMode = 
+/**  只读：发现 + 读文件 */
+"readonly" | 
+/**  读写：写入类允许；危险操作（exec、删除、覆盖、冲突覆盖传输）需在应用内确认 */
+"readwrite" | 
+/**  完全控制：全部放行（锁屏与主机密钥确认仍然生效） */
+"full";
+
+/**  客户端配置片段。 */
+export type McpSnippet = {
+	client: string,
+	label: string,
+	command: string,
+	args: string[],
+	config_json: string,
+	note: string,
+};
+
+/**  给设置页看的一份状态。 */
+export type McpStatus = {
+	enabled: boolean,
+	global_mode: McpMode,
+	auto_launch: boolean,
+	token_set: boolean,
+	locked: boolean,
+	hosts: McpHostView[],
+	connected_clients: number,
+	endpoint: string,
+	audit_path: string,
+};
+
+/**
+ *  MCP 请求以 sudo 用户提权（应用内合并确认与口令输入）。
+ * 
+ *  口令由用户在弹窗里输入，回答走 `mcp_sudo_reply`；口令不进工具参数、审计、日志。
+ *  超时或拒绝一律不放行。
+ */
+export type McpSudoRequest = {
+	request: number,
+	client: string,
+	host_id: string,
+	host_label: string,
+	tool: string,
+	summary: string,
+	sudo_user: string,
+	reason: string,
 };
 
 /**  离线备份导入的结果。冲突副本与缺凭据都要逐条念给用户。 */

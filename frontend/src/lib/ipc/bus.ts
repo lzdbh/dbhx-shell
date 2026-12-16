@@ -8,6 +8,7 @@ import { useHostsStore } from '../../stores/hosts'
 import { useSessionsStore } from '../../stores/sessions'
 import { useTransfersStore } from '../../stores/transfers'
 import { useUpdateStore } from '../../stores/update'
+import { useMcpStore } from '../../stores/mcp'
 
 /**
  * 这一窗负责回答哪类询问。
@@ -35,6 +36,7 @@ export async function startEventBridge(askScope: AskScope = 'main'): Promise<() 
   const hostkeys = useHostkeysStore()
   const transfers = useTransfersStore()
   const update = useUpdateStore()
+  const mcp = useMcpStore()
 
   const askListeners = askScope === 'main'
     ? [
@@ -46,6 +48,12 @@ export async function startEventBridge(askScope: AskScope = 'main'): Promise<() 
         }),
         events.passphraseRequest.listen(({ payload }) => {
           hostkeys.onPassphraseRequest(payload)
+        }),
+        events.mcpConfirmRequest.listen(({ payload }) => {
+          mcp.onConfirmRequest(payload)
+        }),
+        events.mcpSudoRequest.listen(({ payload }) => {
+          mcp.onSudoRequest(payload)
         }),
       ]
     : [
@@ -91,6 +99,9 @@ export async function startEventBridge(askScope: AskScope = 'main'): Promise<() 
     // 下载进度只可能来自 `update_install`；终态走事件是因为 Windows 上命令永不返回
     events.updateProgress.listen(({ payload }) => {
       update.onProgress(payload)
+    }),
+    events.mcpActivity.listen(({ payload }) => {
+      mcp.onActivity(payload)
     }),
     ...askListeners,
   ])

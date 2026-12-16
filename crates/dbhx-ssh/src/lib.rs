@@ -22,7 +22,10 @@ pub mod sudo_sftp;
 pub mod transport;
 
 pub use auth::{key_is_encrypted, Credential};
-pub use channel::{Chunk, Exec, ExecOutput, Shell, ShellReader, ShellWriter, SplitChannel};
+pub use channel::{
+    Chunk, ElevatedExecOutcome, Exec, ExecOutcome, ExecOutput, Shell, ShellReader, ShellWriter,
+    SplitChannel,
+};
 pub use config::DialOptions;
 pub use error::SshError;
 pub use handler::{CloseReason, SessionState, SshEvent};

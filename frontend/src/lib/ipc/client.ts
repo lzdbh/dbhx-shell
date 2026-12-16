@@ -4,7 +4,10 @@ import type {
   ConnectSpec,
   HostDraft,
   HostId,
+  HostMcpMode,
   IdentityId,
+  McpMode,
+  McpSnippet,
   ProviderKind,
   PtySize,
   SessionId,
@@ -226,5 +229,26 @@ export const updateApi = {
   version: () => commands.appVersion(),
   check: () => unwrap(commands.updateCheck()),
   install: () => unwrap(commands.updateInstall()),
+}
+
+/**
+ * MCP 服务：让本机 AI 工具通过本地管道调用 dbhx shell 的会话 / 文件能力。
+ * 权限在本机 `mcp.json`（全局三档 + 主机级开通/覆盖），不进 vault、不云同步。
+ */
+export const mcpApi = {
+  status: () => commands.mcpStatus(),
+  setEnabled: (enabled: boolean) => unwrap(commands.mcpSetEnabled(enabled)),
+  setGlobalMode: (mode: McpMode) => unwrap(commands.mcpSetGlobalMode(mode)),
+  setAutoLaunch: (autoLaunch: boolean) => unwrap(commands.mcpSetAutoLaunch(autoLaunch)),
+  setHostPolicy: (hostId: string, enabled: boolean, mode: HostMcpMode) =>
+    unwrap(commands.mcpSetHostPolicy(hostId, enabled, mode)),
+  resetToken: () => unwrap(commands.mcpResetToken()),
+  /** 回答危险操作的应用内确认；超时后后端已丢弃该请求，返回 not_found 可忽略。 */
+  confirmReply: (request: number, allow: boolean) =>
+    unwrap(commands.mcpConfirmReply(request, allow)),
+  /** 回答 sudo 提权询问：口令只在这一次调用里存在，传 null 表示拒绝。 */
+  sudoReply: (request: number, password: string | null) =>
+    unwrap(commands.mcpSudoReply(request, password)),
+  configSnippet: (client: string): Promise<McpSnippet> => commands.mcpConfigSnippet(client),
 }
 

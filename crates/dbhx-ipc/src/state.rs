@@ -67,6 +67,8 @@ pub enum UserAnswer {
     Secret(Zeroizing<String>),
     /// 一批传输里同名文件的处理方式（对整批生效）
     Conflict(ConflictPolicy),
+    /// MCP 危险操作在应用内的确认结果
+    McpAllow(bool),
 }
 
 impl std::fmt::Debug for UserAnswer {
@@ -76,6 +78,7 @@ impl std::fmt::Debug for UserAnswer {
             Self::Cancelled => f.write_str("Cancelled"),
             Self::Secret(_) => f.write_str("Secret(<redacted>)"),
             Self::Conflict(policy) => write!(f, "Conflict({policy:?})"),
+            Self::McpAllow(allow) => write!(f, "McpAllow({allow})"),
         }
     }
 }
@@ -331,6 +334,11 @@ pub struct Core {
     /// 转发 watch 任务拿不到 `&Arc<Core>`，装配时把弱引用放这里。
     weak: OnceLock<Weak<Core>>,
     batches: Mutex<HashMap<BatchId, LiveBatch>>,
+    /// 批次完成通知。给需要同步等待结果的调用方（MCP 上传/下载）用：
+    /// `start_batch_watched` 返回接收端，任务收尾时把终态事件送一份进去。
+    batch_done: Mutex<
+        HashMap<BatchId, tokio::sync::watch::Sender<Option<crate::events::TransferBatchEnded>>>,
+    >,
     /// 系统拖出前的暂存批次。释放鼠标时由命令层取消，成功后由拖拽回调清理。
     pub(crate) drag_stages: Mutex<HashMap<u64, DragStage>>,
     /// 正在记录日志的会话。写只在 hub 那一个读者里顺路发生，命令层负责开与关。
@@ -463,6 +471,7 @@ impl Core {
             tunnels: Mutex::new(HashMap::new()),
             weak: OnceLock::new(),
             batches: Mutex::new(HashMap::new()),
+            batch_done: Mutex::new(HashMap::new()),
             drag_stages: Mutex::new(HashMap::new()),
             logs: crate::logsink::LogRegistry::default(),
             progress: progress_tx,
@@ -795,8 +804,27 @@ impl Core {
         copier: Arc<dyn Copier>,
         plan: Plan,
     ) -> BatchId {
+        self.start_batch_watched(connection, copier, plan).0
+    }
+
+    /// 与 [`start_batch`](Self::start_batch) 相同，但额外返回一个终态接收端，
+    /// 让调用方可以不等总线事件、直接拿到这批传输的收尾报告。
+    pub fn start_batch_watched(
+        self: &Arc<Self>,
+        connection: u32,
+        copier: Arc<dyn Copier>,
+        plan: Plan,
+    ) -> (
+        BatchId,
+        tokio::sync::watch::Receiver<Option<crate::events::TransferBatchEnded>>,
+    ) {
         let batch = self.engine.start(copier, plan, self.progress.clone());
         let id = batch.id();
+        let (done_tx, done_rx) = tokio::sync::watch::channel(None);
+        self.batch_done
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id, done_tx);
         self.batches
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -833,6 +861,14 @@ impl Core {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&id);
+            if let Some(tx) = core
+                .batch_done
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&id)
+            {
+                let _ = tx.send(Some(ended.clone()));
+            }
             core.emit(BusEvent::TransferBatchEnded(ended));
             // 闸门放开后门控可能立刻给出「期间终端 cd 去了别处」的导航
             if let Ok(decision) = core.set_busy(connection, false) {
@@ -842,7 +878,7 @@ impl Core {
                 }
             }
         });
-        id
+        (id, done_rx)
     }
 
     /// 取消一批传输。已经在跑的分块会在这之后的一次边界上停下。
@@ -1247,6 +1283,31 @@ pub(crate) async fn ask(
     }
 }
 
+/// 与 [`ask`] 相同，但带等待上限；超时按取消处理并清掉登记项。
+///
+/// MCP 的确认询问用它：用户长时间不在电脑前时，AI 工具不该被无限挂住。
+pub(crate) async fn ask_timeout(
+    bus: &mpsc::Sender<BusEvent>,
+    awaits: &Awaits,
+    event: BusEvent,
+    wait: std::time::Duration,
+) -> UserAnswer {
+    let (id, rx) = awaits.register();
+    let event = with_request_id(event, id);
+    if bus.send(event).await.is_err() {
+        awaits.drop_request(id);
+        return UserAnswer::Cancelled;
+    }
+    match tokio::time::timeout(wait, rx).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(_)) => UserAnswer::Cancelled,
+        Err(_) => {
+            awaits.drop_request(id);
+            UserAnswer::Cancelled
+        }
+    }
+}
+
 fn with_request_id(event: BusEvent, id: u32) -> BusEvent {
     match event {
         BusEvent::PassphraseRequest(mut e) => {
@@ -1260,6 +1321,14 @@ fn with_request_id(event: BusEvent, id: u32) -> BusEvent {
         BusEvent::TransferConflict(mut e) => {
             e.request = id;
             BusEvent::TransferConflict(e)
+        }
+        BusEvent::McpConfirmRequest(mut e) => {
+            e.request = id;
+            BusEvent::McpConfirmRequest(e)
+        }
+        BusEvent::McpSudoRequest(mut e) => {
+            e.request = id;
+            BusEvent::McpSudoRequest(e)
         }
         other => other,
     }

@@ -399,15 +399,24 @@ type State<'a> = tauri::State<'a, Arc<Core>>;
 #[specta::specta]
 pub async fn sftp_open_for_session(
     core: State<'_>,
+    mcp: tauri::State<'_, Arc<crate::mcp::McpService>>,
     session: SessionId,
 ) -> Result<PanelInfo, IpcError> {
-    open_for_session_impl(&core, session).await
+    let info = open_for_session_impl(&core, session).await?;
+    mcp.mark_ui_panel(info.connection);
+    Ok(info)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn sftp_open_for_host(core: State<'_>, host_id: HostId) -> Result<PanelInfo, IpcError> {
-    open_for_host_impl(&core, host_id).await
+pub async fn sftp_open_for_host(
+    core: State<'_>,
+    mcp: tauri::State<'_, Arc<crate::mcp::McpService>>,
+    host_id: HostId,
+) -> Result<PanelInfo, IpcError> {
+    let info = open_for_host_impl(&core, host_id).await?;
+    mcp.mark_ui_panel(info.connection);
+    Ok(info)
 }
 
 /// 把当前面板提权成 `sudo_user`：口令只用于这一次 `sudo -A`。
@@ -415,11 +424,14 @@ pub async fn sftp_open_for_host(core: State<'_>, host_id: HostId) -> Result<Pane
 #[specta::specta]
 pub async fn sftp_open_elevated(
     core: State<'_>,
+    mcp: tauri::State<'_, Arc<crate::mcp::McpService>>,
     connection: u32,
     sudo_user: String,
     password: String,
 ) -> Result<PanelInfo, IpcError> {
-    open_elevated_impl(&core, connection, sudo_user, Zeroizing::new(password)).await
+    let info = open_elevated_impl(&core, connection, sudo_user, Zeroizing::new(password)).await?;
+    mcp.mark_ui_panel(info.connection);
+    Ok(info)
 }
 
 #[tauri::command]
@@ -489,8 +501,14 @@ pub async fn sftp_rename(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn sftp_close(core: State<'_>, connection: u32) -> Result<(), IpcError> {
-    close_impl(&core, connection).await
+pub async fn sftp_close(
+    core: State<'_>,
+    mcp: tauri::State<'_, Arc<crate::mcp::McpService>>,
+    connection: u32,
+) -> Result<(), IpcError> {
+    close_impl(&core, connection).await?;
+    mcp.unmark_ui_panel(connection);
+    Ok(())
 }
 
 #[tauri::command]

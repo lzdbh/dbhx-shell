@@ -18,6 +18,7 @@ pub mod events;
 pub mod hub;
 /// 会话日志落点表。`pub` 是为了让 `hub` 与命令层共用同一份类型，不是给外部的入口。
 pub mod logsink;
+pub mod mcp;
 /// 连接后自动探测远端系统。`pub` 只为集成测试能对着 `PROBE_COMMAND` 断言。
 pub mod osdetect;
 mod plansrc;
@@ -114,6 +115,15 @@ pub const COMMAND_NAMES: &[&str] = &[
     "app_version",
     "update_check",
     "update_install",
+    "mcp_status",
+    "mcp_set_enabled",
+    "mcp_set_global_mode",
+    "mcp_set_auto_launch",
+    "mcp_set_host_policy",
+    "mcp_reset_token",
+    "mcp_confirm_reply",
+    "mcp_sudo_reply",
+    "mcp_config_snippet",
 ];
 
 /// 命令清单的唯一构造点。运行时注册与 TS 导出都走它，保证不会分叉。
@@ -198,6 +208,15 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::update::app_version,
             commands::update::update_check,
             commands::update::update_install,
+            commands::mcp::mcp_status,
+            commands::mcp::mcp_set_enabled,
+            commands::mcp::mcp_set_global_mode,
+            commands::mcp::mcp_set_auto_launch,
+            commands::mcp::mcp_set_host_policy,
+            commands::mcp::mcp_reset_token,
+            commands::mcp::mcp_confirm_reply,
+            commands::mcp::mcp_sudo_reply,
+            commands::mcp::mcp_config_snippet,
         ])
         .events(collect_events![
             events::TermData,
@@ -215,6 +234,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             events::TunnelFailed,
             events::VaultChanged,
             events::UpdateProgress,
+            events::McpActivity,
+            events::McpConfirmRequest,
+            events::McpSudoRequest,
         ])
 }
 
@@ -239,6 +261,12 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             let core = state::Core::production(dir, tx)
                 .map_err(|e| format!("命令层装配失败：{}", e.message))?;
             app.manage(Arc::clone(&core));
+
+            // MCP 服务：配置/令牌落在本机数据目录，开启时拉起本地管道/Unix socket 监听
+            let mcp = mcp::McpService::new(mcp::config::data_dir());
+            app.manage(Arc::clone(&mcp));
+            mcp.spawn_reaper(&core);
+            mcp.auto_start(Arc::clone(&core));
 
             // 事件路由：总线只有一个读者。用 spawn 而不是 await，setup 必须马上返回。
             let app_for_router = app.clone();
@@ -346,6 +374,9 @@ mod codegen {
             "tunnel-failed",
             "vault-changed",
             "update-progress",
+            "mcp-activity",
+            "mcp-confirm-request",
+            "mcp-sudo-request",
         ] {
             assert!(content.contains(event), "bindings.ts 缺事件 {event}");
         }

@@ -223,6 +223,32 @@ async fn exec_collects_stdout_and_the_exit_status() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bounded_exec_reports_truncation_instead_of_unbounded_output() {
+    let server = TestServer::start(spec()).await.unwrap();
+    let transport = login(&server).await;
+    let exec = transport.open_exec("echo hello").await.unwrap();
+    let outcome = tokio::time::timeout(BUDGET, exec.run_bounded(2, BUDGET))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome.output.stdout, b"he", "超过上限的部分必须截掉");
+    assert!(outcome.truncated, "必须如实报告截断");
+    assert!(!outcome.timed_out);
+
+    let exec = transport.open_exec("echo ok").await.unwrap();
+    let outcome = tokio::time::timeout(BUDGET, exec.run_bounded(1024, BUDGET))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome.output.stdout_utf8(), "ok\n");
+    assert!(!outcome.truncated);
+    assert!(!outcome.timed_out);
+
+    transport.close().await;
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_known_subsystem_opens_and_an_unknown_one_is_refused() {
     let server = TestServer::start(spec()).await.unwrap();
     let transport = login(&server).await;

@@ -159,6 +159,44 @@ pub struct TunnelFailed {
     pub message: String,
 }
 
+/// MCP 工具调用的开始/结束阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum McpActivityPhase {
+    Started,
+    Finished,
+}
+
+/// MCP 活动提示。工具调用在界面上的可见性只靠它（不开终端 tab、不弹通知）。
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct McpActivity {
+    /// 本次调用的服务端递增编号：started 与 finished 靠它配对
+    pub call: u64,
+    pub client: String,
+    pub tool: String,
+    pub host_id: Option<String>,
+    pub host_label: Option<String>,
+    pub summary: String,
+    pub phase: McpActivityPhase,
+    pub ok: Option<bool>,
+    pub message: Option<String>,
+    pub at_ms: u64,
+}
+
+/// MCP 危险操作等待用户在应用内确认（读写档）。
+///
+/// 回答走 `mcp_confirm_reply`；超时或拒绝一律不放行。
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct McpConfirmRequest {
+    pub request: u32,
+    pub client: String,
+    pub host_id: String,
+    pub host_label: String,
+    pub tool: String,
+    pub summary: String,
+    pub reason: String,
+}
+
 /// 更新包下载进度。
 ///
 /// `finished` 为真表示下载完成、安装器正在拉起。Windows 上安装会直接结束进程，
@@ -168,6 +206,22 @@ pub struct UpdateProgress {
     pub downloaded: u64,
     pub total: Option<u64>,
     pub finished: bool,
+}
+
+/// MCP 请求以 sudo 用户提权（应用内合并确认与口令输入）。
+///
+/// 口令由用户在弹窗里输入，回答走 `mcp_sudo_reply`；口令不进工具参数、审计、日志。
+/// 超时或拒绝一律不放行。
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct McpSudoRequest {
+    pub request: u32,
+    pub client: String,
+    pub host_id: String,
+    pub host_label: String,
+    pub tool: String,
+    pub summary: String,
+    pub sudo_user: String,
+    pub reason: String,
 }
 
 /// 内部总线的事件。路由任务负责摊平成上面的具体类型再 `emit`。
@@ -187,6 +241,9 @@ pub enum BusEvent {
     TransferConflict(TransferConflict),
     TunnelFailed(TunnelFailed),
     VaultChanged(VaultChanged),
+    McpActivity(McpActivity),
+    McpConfirmRequest(McpConfirmRequest),
+    McpSudoRequest(McpSudoRequest),
 }
 
 impl BusEvent {
@@ -208,6 +265,9 @@ impl BusEvent {
             Self::TransferConflict(_) => TransferConflict::NAME,
             Self::TunnelFailed(_) => TunnelFailed::NAME,
             Self::VaultChanged(_) => VaultChanged::NAME,
+            Self::McpActivity(_) => McpActivity::NAME,
+            Self::McpConfirmRequest(_) => McpConfirmRequest::NAME,
+            Self::McpSudoRequest(_) => McpSudoRequest::NAME,
         }
     }
 
@@ -228,6 +288,9 @@ impl BusEvent {
             Self::TransferConflict(e) => e.emit(app),
             Self::TunnelFailed(e) => e.emit(app),
             Self::VaultChanged(e) => e.emit(app),
+            Self::McpActivity(e) => e.emit(app),
+            Self::McpConfirmRequest(e) => e.emit(app),
+            Self::McpSudoRequest(e) => e.emit(app),
         };
         if let Err(e) = result {
             tracing::debug!(?e, "事件投递失败");
@@ -272,6 +335,10 @@ mod tests {
             TransferProgressEvent::NAME,
             TransferBatchEnded::NAME,
             VaultChanged::NAME,
+            TunnelFailed::NAME,
+            McpActivity::NAME,
+            McpConfirmRequest::NAME,
+            McpSudoRequest::NAME,
         ];
         assert_eq!(names[0], "term-data", "{:?}", names);
         // 重名的话两个事件会互相覆盖监听，而 TS 侧完全看不出来

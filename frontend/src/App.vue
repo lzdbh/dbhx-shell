@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { AppstoreOutlined, BulbFilled, BulbOutlined, CodeOutlined, ColumnWidthOutlined, LockOutlined, SettingOutlined, SyncOutlined } from '@ant-design/icons-vue'
+import { AppstoreOutlined, BulbFilled, BulbOutlined, CodeOutlined, ColumnWidthOutlined, LoadingOutlined, LockOutlined, SettingOutlined, SyncOutlined } from '@ant-design/icons-vue'
 import { Modal, message, notification } from 'ant-design-vue'
 
 import { useMacFullscreen } from '@/lib/fullscreen'
@@ -19,6 +19,8 @@ import FindBar from '@/components/FindBar.vue'
 import GridBoard from '@/components/GridBoard.vue'
 import HostTree from '@/components/HostTree.vue'
 import LockOverlay from '@/components/LockOverlay.vue'
+import McpConfirmModal from '@/components/McpConfirmModal.vue'
+import McpSudoModal from '@/components/McpSudoModal.vue'
 import SettingsDrawer from '@/components/SettingsDrawer.vue'
 import TabBar from '@/components/TabBar.vue'
 import TerminalPane from '@/components/TerminalPane.vue'
@@ -26,6 +28,7 @@ import WindowControls from '@/components/WindowControls.vue'
 import { useHostsStore } from '@/stores/hosts'
 import { GRID_SIZES, useLayoutStore, type GridSize } from '@/stores/layout'
 import { useLockStore } from '@/stores/lock'
+import { useMcpStore } from '@/stores/mcp'
 import { useQuickStore } from '@/stores/quick'
 import { useSessionsStore } from '@/stores/sessions'
 import { useSettingsStore } from '@/stores/settings'
@@ -44,6 +47,7 @@ const sync = useSyncStore()
 const themeStore = useThemeStore()
 const transfers = useTransfersStore()
 const update = useUpdateStore()
+const mcp = useMcpStore()
 
 useOsDropListener()
 
@@ -105,6 +109,17 @@ function switchMode(next: 'tabs' | 'grid'): void {
  * 用户会以为同步坏了，而实际只是还没配。配置本身仍然只在设置抽屉里做。
  */
 const syncReady = computed(() => Boolean(sync.status?.has_sync_str && sync.status?.has_token))
+
+const mcpActiveLabel = computed(() => {
+  const first = mcp.active[0]
+  if (!first) return ''
+  const extra = mcp.active.length > 1 ? ` +${mcp.active.length - 1}` : ''
+  return `${first.hostLabel ?? first.tool}${extra}`
+})
+
+const mcpActiveHint = computed(() =>
+  mcp.active.map(item => `${item.client} · ${item.tool}${item.hostLabel ? ` · ${item.hostLabel}` : ''}\n${item.summary}`).join('\n\n'),
+)
 
 async function runSync(recreate = false): Promise<void> {
   const report = await sync.syncNow(recreate)
@@ -426,6 +441,12 @@ watch(() => settings.highlightRules, rules => { setHighlightRules(rules) }, { de
           </a-button>
         </a-tooltip>
         <span class="spacer" />
+        <a-tooltip v-if="mcp.active.length" :title="mcpActiveHint">
+          <span class="mcp-badge">
+            <LoadingOutlined spin />
+            MCP · {{ mcpActiveLabel }}
+          </span>
+        </a-tooltip>
         <!-- 同步只在配齐之后出现：没配齐时点它只会得到一句「还没配好」，
              与其摆一颗注定失败的按钮，不如让人去设置抽屉里把那两样填上 -->
         <a-tooltip v-if="syncReady" :title="syncHint" @open-change="fillSyncHint">
@@ -513,6 +534,8 @@ watch(() => settings.highlightRules, rules => { setHighlightRules(rules) }, { de
       <SettingsDrawer />
     </a-drawer>
     <AskModal />
+    <McpConfirmModal />
+    <McpSudoModal />
     <ContextMenu />
     <LockOverlay />
   </a-config-provider>
@@ -556,6 +579,22 @@ watch(() => settings.highlightRules, rules => { setHighlightRules(rules) }, { de
   letter-spacing: 0.02em;
   margin-right: 6px;
   color: var(--text-1);
+}
+
+.mcp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  height: 24px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--accent);
+  max-width: 260px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 /* 左侧是「干活的动作」，右侧是主题与设置：把它们推到两头，鼠标移动距离就有了规律 */
