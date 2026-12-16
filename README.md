@@ -3,7 +3,7 @@
 一个 Rust + Tauri v2 写的 SSH / SFTP 客户端：主机树、多标签终端、分屏与宫格、双栏文件面板、
 本机加密的凭据库，以及可选的「主机列表云端同步」（GitHub Gist / Gitee 代码片段，密文上传）。
 
-版本 `0.4.1`，日常在 Windows x64 上使用；安装包由 CI 产出（见下文 `release.yml`），Windows 包支持应用内更新，macOS 包未签名、未公证。
+版本 `0.5.0`，日常在 Windows x64 上使用；安装包由 CI 产出（见下文 `release.yml`），Windows 包支持应用内更新，macOS 包未签名、未公证。
 
 ## 能做什么
 
@@ -80,7 +80,9 @@ frontend/        Vue 3 + Pinia + AntDV 4.2 + xterm
 | `master.key` | **兜底**主密钥。系统钥匙串可用时不存在；存在时 Unix 上 0600，Windows 靠用户目录 ACL |
 | `known_hosts` | 本机记录的主机密钥（导入自 `~/.ssh/known_hosts` 的那部分不回写） |
 | `transfer-journal.json` | 断点续传进度（源大小 + mtime 指纹）。搬完即删；换设备不可续 |
+| `mcp.json` | MCP 服务本机配置：开关、全局权限档位、主机开通/覆盖、访问令牌、自动拉起开关。不进 vault、不云同步；Unix 0600 |
 | `logs/` | 会话日志，按会话命名 |
+| `logs/mcp-audit.jsonl` | MCP 工具调用审计（时间、客户端、工具、主机、档位、决策、参数摘要；不记文件正文与令牌）；5MB 轮转 |
 
 主密钥默认存进系统钥匙串（Windows 凭据管理器 / macOS Keychain / Linux Secret Service）。
 首次启动时若发现旧的 `master.key`，会**先写入钥匙串、读回比对一致，再删掉明文文件**；
@@ -100,6 +102,44 @@ frontend/        Vue 3 + Pinia + AntDV 4.2 + xterm
 
 同步只在点按钮时发生，没有开机自动拉取，也没有改完就推。一次要等十秒上下
 （两次 Argon2id 派生），这期间其它碰库的命令会排队——合并必须看到一致的本机状态。
+
+## MCP 服务
+
+内置 MCP Server，把主机、会话、远端命令与 SFTP 文件能力提供给本机 AI 工具
+（Qoder / WorkBuddy / Trae / OpenCode 等）使用。**默认关闭**。
+
+**怎么开**
+1. 设置 → MCP：打开「启用 MCP 服务」，选全局权限档位，在「主机授权」里逐个开通主机。
+2. 从「客户端配置」复制对应客户端的 JSON 片段，加入该客户端配置并重启客户端。
+   片段里的命令是当前 `dbhx-shell` 可执行文件路径 + `mcp` 参数：客户端拉起的是同 exe 的
+   stdio 桥接进程（`dbhx-shell mcp`），它只把 stdio 字节中继到主进程的本地端点
+   （Windows 命名管道 / Unix socket，**不监听 TCP 端口**）；主进程没运行时按设置自动拉起。
+
+**权限模型**（存在 `mcp.json`，本机私有，不同步）
+- 全局三档：**只读**（发现 + 读文件）/ **读写**（写入允许，危险操作在应用内弹窗确认）/
+  **完全控制**（全部放行）。
+- 主机级：逐个主机开通，可单独覆盖档位（继承全局 / 只读 / 读写 / 完全控制）。
+  未开通的主机对 AI 工具完全不可见，`dbhx_hosts_list` 只返回已开通主机。
+- 危险操作（执行任意命令、删除、覆盖写入/覆盖改名、冲突覆盖上传下载）在读写档会发
+  `McpConfirmRequest` 到主窗口，60 秒未确认或拒绝一律失败（fail-closed）。
+- 任意档位都仍受应用锁（锁屏时除 `dbhx_status` 外一律拒绝）与主机密钥/私钥口令确认约束；
+  主机密钥未知/不匹配绝不自动作答；工具不提供任何口令/私钥/令牌读取。
+
+**工具**：`dbhx_status`、`dbhx_hosts_list`、`dbhx_sessions_list`、`dbhx_exec`、
+`dbhx_sftp_list/stat/read/write/mkdir/rename/remove/close`、`dbhx_upload`、`dbhx_download`。
+输出上限：exec 每流 256KB（默认 30s、最大 300s 超时）、读取默认 256KB/上限 1MB、
+写入上限 4MB（超限用 upload）；文件写入为临时文件 + 重命名原子写。
+调用在界面上的可见性只有顶栏「MCP · 主机名」活动提示（不开终端标签页），审计写到
+`logs/mcp-audit.jsonl`。
+
+**sudo 提权**：需要以 root 等身份操作时，工具可传可选 `sudo_user`（如 `root`；只读档拒绝提权）。
+- 读写档在应用内弹**一个合并的「确认 + 口令」窗口**（显示操作摘要与 60 秒倒计时）；完全控制档免确认，
+  但仍必须人工输入**当前 SSH 登录用户**的 sudo 口令。拒绝或超时 fail-closed，且不会退回普通身份。
+- 口令只经 `mcp_sudo_reply` 立刻封进 `Zeroizing`，仅用于本次建通道：`sudo -k -A` + 0600 askpass 临时文件
+  （用后即删），不进 argv、不写 vault、不进日志/审计/错误文案；失败按远端 sudo 报错翻成中文并先脱敏口令。
+- `dbhx_exec` 的 sudo 每次调用都单独输入口令（靠就绪标记区分 sudo 报错与命令输出）；SFTP 提权面板
+  按现有空闲 TTL（10 分钟）复用，TTL 内不重复询问，可用 `dbhx_sftp_close`（带 `sudo_user`）提前关闭。
+- NOPASSWD 主机可直接用普通 `dbhx_exec` 执行 `sudo -n ...`，不触发口令窗口。
 
 ## 开发
 
@@ -241,9 +281,12 @@ build.rs 里编 C，交叉 arm64 直接崩），存储层不引 `rusqlite/bundle
 
 ## 状态
 
-`0.4.1`：依赖安全更新（tauri-plugin-updater 2.14/zip 9、russh 0.65/rsa 0.10、
-rustls-webpki、tokio 等），修复 15 条 RustSec 公告；功能与 0.4.0 相同：终端新增多套
-配色方案与关键字字色高亮，文件面板可按权限、所有者、用户组查看远端文件。
+`0.5.0`：新增内置 MCP 服务（给 Qoder / WorkBuddy / Trae / OpenCode 等本机 AI 工具用）：
+本机命名管道/Unix socket + 同 exe 的 stdio 桥接、应用未运行时自动拉起；全局三档权限与主机级
+开通/覆盖；应用内危险操作确认弹窗与 sudo 合并口令弹窗；14 个工具（状态/主机/会话/exec/
+SFTP 读写增删改/上传下载）；审计日志。SFTP 文件读写与 SSH 有界 exec 同时落地。
+此前 0.4.2 修复上传冲突弹窗归属与置顶；0.4.1 为依赖安全更新（tauri-plugin-updater 2.14/zip 9、russh 0.65/rsa 0.10、
+rustls-webpki、tokio 等，修复 15 条 RustSec 公告）；0.4.0 终端新增多套配色方案、关键字字色高亮与文件属主/权限列。
 此前 0.3.0 已落地 M0–M6（连接、终端、文件、外观与恢复、安全、telnet）、
 0.2.0 的跳板链、端口转发、系统钥匙串、SFTP 冲突/续传、离线备份、系统文件互拖，
 并接入应用内自动更新（Windows NSIS、macOS 未签名、Linux AppImage）。
