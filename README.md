@@ -3,7 +3,7 @@
 一个 Rust + Tauri v2 写的 SSH / SFTP 客户端：主机树、多标签终端、分屏与宫格、双栏文件面板、
 本机加密的凭据库，以及可选的「主机列表云端同步」（GitHub Gist / Gitee 代码片段，密文上传）。
 
-版本 `0.5.0`，日常在 Windows x64 上使用；安装包由 CI 产出（见下文 `release.yml`），Windows 包支持应用内更新，macOS 包未签名、未公证。
+版本 `0.6.0`，日常在 Windows x64 上使用；安装包由 CI 产出（见下文 `release.yml`），Windows 包支持应用内更新，macOS 包未签名、未公证。
 
 ## 能做什么
 
@@ -25,7 +25,10 @@
 - 浏览、上传/下载（批量 + 进度托盘）、跨栏拖拽、右键菜单、`...` 上级行；本栏可按名称过滤
 - 同名文件先问一次：全部覆盖 / 全部跳过 / 全部重命名，选择对整批生效
 - 中断后断点续传：进度只记在本机 `transfer-journal.json`，远端不会多出任何侧车文件
-- 新建目录/空文件、重命名、批量删除、chmod
+- 新建目录/空文件（居中弹窗输入）、重命名、批量删除、chmod
+- 文件操作快捷键：`F2` 重命名、`Delete` 删除、`Ctrl+Shift+N` 新建文件夹、`Ctrl+Alt+N` 新建空文件、
+  `Ctrl+Shift+C` 复制路径、`Ctrl+Shift+T` 传到对侧、`Alt+Enter` 权限（远端）、`F5` 刷新、
+  `Alt+↑` / `Backspace` 上一级、`Enter` 打开、`Ctrl+A` 全选、`Esc` 取消选择；右键菜单里也标了对应键位
 - 用系统关联程序编辑远端文件：取到本机临时目录 → 交给编辑器 → 盯着它保存 → 自动传回。
   同一个文件再点一次会**接管**上一次那趟监听，而不是把你挡在门外
 
@@ -281,7 +284,11 @@ build.rs 里编 C，交叉 arm64 直接崩），存储层不引 `rusqlite/bundle
 
 ## 状态
 
-`0.5.0`：新增内置 MCP 服务（给 Qoder / WorkBuddy / Trae / OpenCode 等本机 AI 工具用）：
+`0.6.0`：文件面板新建目录 / 空文件改为居中弹窗输入（打开时聚焦输入框并把窗口提到最前，
+回车创建、Esc 取消）；补齐文件操作快捷键：`F2` 重命名、`Delete` 删除、`Ctrl+Shift+N` 新建文件夹、
+`Ctrl+Alt+N` 新建空文件、`Ctrl+Shift+C` 复制路径、`Ctrl+Shift+T` 传到对侧、`Alt+Enter` 权限（远端）、
+`F5` 刷新、`Alt+↑` / `Backspace` 上一级、`Enter` 打开、`Ctrl+A` 全选、`Esc` 取消选择，右键菜单同步标出键位。
+此前 `0.5.0` 新增内置 MCP 服务（给 Qoder / WorkBuddy / Trae / OpenCode 等本机 AI 工具用）：
 本机命名管道/Unix socket + 同 exe 的 stdio 桥接、应用未运行时自动拉起；全局三档权限与主机级
 开通/覆盖；应用内危险操作确认弹窗与 sudo 合并口令弹窗；14 个工具（状态/主机/会话/exec/
 SFTP 读写增删改/上传下载）；审计日志。SFTP 文件读写与 SSH 有界 exec 同时落地。
