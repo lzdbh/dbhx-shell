@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 
 import {
   ArrowUpOutlined,
@@ -21,6 +21,7 @@ import { clipboardApi } from '../lib/ipc/client'
 import { iconOf, typeName } from '../lib/fileType'
 import { formatSize, formatTime } from '../lib/format'
 import { formatId, formatMode, formatOctal } from '../lib/permissions'
+import { matchFileKey, type FileKeyAction } from '../lib/fileShortcuts'
 import { openMenu } from '../lib/contextMenu'
 import type { MenuItem, MenuPoint } from '../lib/contextMenu'
 import { isDragPayload } from '../lib/fileDrag'
@@ -220,42 +221,74 @@ const selectedBytes = computed(() =>
 )
 
 function onKeydown(event: KeyboardEvent): void {
-  if (creating.value !== null || renaming.open) return
+  if (creating.open || renaming.open) return
+  const action = matchFileKey(event)
+  if (action === null) return
   const count = rows.value.length
-  if (count === 0) return
-  const current = anchor.value >= 0 ? anchor.value : props.selected.length > 0
-    ? rows.value.findIndex(e => e.path === props.selected[props.selected.length - 1])
-    : -1
-  if (event.ctrlKey && event.key.toLowerCase() === 'a') {
-    event.preventDefault()
-    selectAll()
-    return
-  }
-  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-    event.preventDefault()
-    const next = event.key === 'ArrowDown' ? Math.min(current + 1, count - 1) : Math.max(current - 1, 0)
-    anchor.value = next
-    emit('update:selected', [rows.value[next].path])
-    return
-  }
-  if (event.key === 'Enter' && current >= 0) {
-    event.preventDefault()
-    emit('open', rows.value[current])
-    return
-  }
-  if (event.key === 'Escape') {
-    clearSelection()
-    return
-  }
-  // Backspace 是「上一级」、Delete 是「删除」，和键盘上的资源管理器一致
-  if (event.key === 'Backspace') {
-    event.preventDefault()
-    if (props.canGoUp && props.enabled) emit('up')
-    return
-  }
-  if (event.key === 'Delete' && props.selected.length > 0 && props.enabled) {
-    event.preventDefault()
-    askRemove()
+  // 空目录时方向键/打开没有目标，但刷新、新建、回上级仍要能用；这类键不拦默认行为
+  if (count === 0 && (action === 'prev' || action === 'next' || action === 'open' || action === 'select-all')) return
+  event.preventDefault()
+  runAction(action)
+}
+
+function currentIndex(): number {
+  if (anchor.value >= 0) return anchor.value
+  if (props.selected.length === 0) return -1
+  return rows.value.findIndex(e => e.path === props.selected[props.selected.length - 1])
+}
+
+function runAction(action: FileKeyAction): void {
+  switch (action) {
+    case 'select-all':
+      selectAll()
+      return
+    case 'clear':
+      clearSelection()
+      return
+    case 'prev': {
+      const next = Math.max(currentIndex() - 1, 0)
+      anchor.value = next
+      emit('update:selected', [rows.value[next].path])
+      return
+    }
+    case 'next': {
+      const next = Math.min(currentIndex() + 1, rows.value.length - 1)
+      anchor.value = next
+      emit('update:selected', [rows.value[next].path])
+      return
+    }
+    case 'open': {
+      const current = currentIndex()
+      if (current >= 0) emit('open', rows.value[current])
+      return
+    }
+    case 'up':
+      if (props.canGoUp && props.enabled) emit('up')
+      return
+    case 'refresh':
+      emit('refresh')
+      return
+    case 'new-dir':
+      if (props.enabled) startCreate('dir')
+      return
+    case 'new-file':
+      if (props.enabled) startCreate('file')
+      return
+    case 'rename':
+      if (props.enabled) startRename()
+      return
+    case 'remove':
+      if (props.enabled && props.selected.length > 0) askRemove()
+      return
+    case 'copy-path':
+      if (single.value) copyPath(single.value)
+      return
+    case 'transfer':
+      if (props.canTransfer && selectedEntries.value.length > 0) emit('transfer', [...selectedEntries.value])
+      return
+    case 'chmod':
+      if (props.side === 'remote' && props.enabled) openChmod()
+      return
   }
 }
 
@@ -286,30 +319,30 @@ function rowMenu(at: MenuPoint, entry: FileEntry, index: number): void {
   const one = targets.length === 1
   const to = props.side === 'local' ? '上传到远端' : '下载到本机'
   openMenu(at, [
-    { key: 'open', label: entry.kind === 'dir' ? '打开' : '打开 / 编辑', hint: '双击', icon: ExportOutlined, disabled: !one || !props.enabled, onClick: () => { emit('open', entry) } },
-    { key: 'transfer', label: one ? `${to} ${entry.name}` : `${to} ${targets.length} 项`, icon: props.side === 'local' ? UploadOutlined : DownloadOutlined, disabled: !props.canTransfer, onClick: () => { emit('transfer', targets) } },
-    { key: 'copy', label: '复制路径', hint: '到剪贴板', icon: CopyOutlined, disabled: !one, onClick: () => { copyPath(entry) } },
+    { key: 'open', label: entry.kind === 'dir' ? '打开' : '打开 / 编辑', hint: 'Enter', icon: ExportOutlined, disabled: !one || !props.enabled, onClick: () => { emit('open', entry) } },
+    { key: 'transfer', label: one ? `${to} ${entry.name}` : `${to} ${targets.length} 项`, hint: 'Ctrl+Shift+T', icon: props.side === 'local' ? UploadOutlined : DownloadOutlined, disabled: !props.canTransfer, onClick: () => { emit('transfer', targets) } },
+    { key: 'copy', label: '复制路径', hint: 'Ctrl+Shift+C', icon: CopyOutlined, disabled: !one, onClick: () => { copyPath(entry) } },
     { key: 'sep1', separator: true },
-    { key: 'rename', label: '重命名', icon: FormOutlined, disabled: !one || !props.enabled, onClick: startRename },
+    { key: 'rename', label: '重命名', hint: 'F2', icon: FormOutlined, disabled: !one || !props.enabled, onClick: startRename },
     ...(props.side === 'remote'
-      ? [{ key: 'chmod', label: '权限', icon: KeyOutlined, disabled: !one || !props.enabled, onClick: openChmod } satisfies MenuItem]
+      ? [{ key: 'chmod', label: '权限', hint: 'Alt+Enter', icon: KeyOutlined, disabled: !one || !props.enabled, onClick: openChmod } satisfies MenuItem]
       : []),
     { key: 'sep2', separator: true },
-    { key: 'remove', label: one ? '删除' : `删除 ${targets.length} 项`, icon: DeleteOutlined, danger: true, disabled: !props.enabled, onClick: askRemove },
-    { key: 'refresh', label: '刷新', icon: ReloadOutlined, onClick: () => { emit('refresh') } },
+    { key: 'remove', label: one ? '删除' : `删除 ${targets.length} 项`, hint: 'Delete', icon: DeleteOutlined, danger: true, disabled: !props.enabled, onClick: askRemove },
+    { key: 'refresh', label: '刷新', hint: 'F5', icon: ReloadOutlined, onClick: () => { emit('refresh') } },
   ])
 }
 
 /** 空白处的菜单：这里没有「目标行」，能做的只有造新东西和重读目录。 */
 function blankMenu(at: MenuPoint): void {
   openMenu(at, [
-    { key: 'mkdir', label: '新建文件夹', icon: FolderAddOutlined, disabled: !props.enabled, onClick: () => { startCreate('dir') } },
-    { key: 'file', label: '新建空文件', icon: FileAddOutlined, disabled: !props.enabled, onClick: () => { startCreate('file') } },
+    { key: 'mkdir', label: '新建文件夹', hint: 'Ctrl+Shift+N', icon: FolderAddOutlined, disabled: !props.enabled, onClick: () => { startCreate('dir') } },
+    { key: 'file', label: '新建空文件', hint: 'Ctrl+Alt+N', icon: FileAddOutlined, disabled: !props.enabled, onClick: () => { startCreate('file') } },
     { key: 'sep1', separator: true },
-    { key: 'all', label: '全选', icon: SelectOutlined, disabled: rows.value.length === 0, onClick: selectAll },
-    { key: 'none', label: '取消选择', disabled: props.selected.length === 0, onClick: clearSelection },
+    { key: 'all', label: '全选', hint: 'Ctrl+A', icon: SelectOutlined, disabled: rows.value.length === 0, onClick: selectAll },
+    { key: 'none', label: '取消选择', hint: 'Esc', disabled: props.selected.length === 0, onClick: clearSelection },
     { key: 'sep2', separator: true },
-    { key: 'refresh', label: '刷新', icon: ReloadOutlined, onClick: () => { emit('refresh') } },
+    { key: 'refresh', label: '刷新', hint: 'F5', icon: ReloadOutlined, onClick: () => { emit('refresh') } },
   ])
 }
 
@@ -317,13 +350,13 @@ function onRowContextmenu(entry: FileEntry, index: number, event: MouseEvent): v
   // 不拦住的话 WebView2 会弹自己的菜单，我们的浮层会被它盖住
   event.preventDefault()
   event.stopPropagation()
-  if (creating.value !== null) return
+  if (creating.open) return
   rowMenu({ x: event.clientX, y: event.clientY }, entry, index)
 }
 
 function onBlankContextmenu(event: MouseEvent): void {
   event.preventDefault()
-  if (creating.value !== null) return
+  if (creating.open) return
   blankMenu({ x: event.clientX, y: event.clientY })
 }
 
@@ -394,29 +427,61 @@ function commitPath(): void {
   else draftPath.value = props.path
 }
 
-/* ── 新建 / 重命名 的内联输入 ───────────────────────────── */
+/* ── 新建 / 重命名 弹窗 ─────────────────────────────────── */
 
-const creating = ref<'dir' | 'file' | null>(null)
-const draftName = ref('')
+/**
+ * 新建用居中弹窗而不是列表上方的内联输入框：内联框没有遮罩，在长列表里容易被
+ * 忽略，也和重命名是两套交互。打开时把窗口提到最前并聚焦输入框，回车创建、Esc 取消。
+ */
+const creating = reactive<{ open: boolean, kind: 'dir' | 'file', name: string }>({
+  open: false,
+  kind: 'dir',
+  name: '',
+})
+const createInput = ref<{ focus: () => void } | null>(null)
 
-const renaming = reactive<{ open: boolean, from: FileEntry | null, to: string }>({ open: false, from: null, to: '' })
+/** 要压过右键菜单（ContextMenu 是 1080），否则从菜单触发的弹窗会被浮层抢焦点 */
+const MODAL_Z = 1100
 
-function startCreate(kind: 'dir' | 'file'): void {
-  creating.value = kind
-  draftName.value = ''
-  emit('editing', true)
+async function focusSelf(): Promise<void> {
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window')
+    await getCurrentWindow().setFocus()
+  }
+  catch {
+    // 纯浏览器预览里没有 Tauri；没有窗口可提，交给用户自己看
+  }
 }
 
-function endCreate(): void {
-  const kind = creating.value
-  const name = draftName.value.trim()
-  creating.value = null
-  draftName.value = ''
+function startCreate(kind: 'dir' | 'file'): void {
+  creating.kind = kind
+  creating.name = ''
+  creating.open = true
+  emit('editing', true)
+  void focusSelf()
+}
+
+watch(() => creating.open, (open) => {
+  if (!open) return
+  void nextTick(() => { createInput.value?.focus() })
+})
+
+function closeCreate(): void {
+  creating.open = false
+  creating.name = ''
   emit('editing', false)
-  if (!name || kind === null) return
+}
+
+function submitCreate(): void {
+  const kind = creating.kind
+  const name = creating.name.trim()
+  if (!name) return
+  closeCreate()
   if (kind === 'dir') emit('mkdir', name)
   else emit('createFile', name)
 }
+
+const renaming = reactive<{ open: boolean, from: FileEntry | null, to: string }>({ open: false, from: null, to: '' })
 
 function startRename(): void {
   const entry = single.value
@@ -537,16 +602,6 @@ function onRemoveCancel(): void {
       placeholder="按名称过滤"
     />
 
-    <a-input
-      v-if="creating !== null"
-      v-model:value="draftName"
-      size="small"
-      :placeholder="creating === 'dir' ? '新文件夹名，回车创建' : '新文件名，回车创建'"
-      autofocus
-      @press-enter="endCreate"
-      @blur="endCreate"
-    />
-
     <a-alert v-if="error" :message="error" type="error" show-icon closable @close="emit('dismiss')" />
 
     <div
@@ -633,7 +688,28 @@ function onRemoveCancel(): void {
     </div>
 
     <a-modal
+      :open="creating.open"
+      :z-index="MODAL_Z"
+      :title="`${creating.kind === 'dir' ? '新建文件夹' : '新建空文件'}${side === 'local' ? '（本机）' : '（远端）'}`"
+      ok-text="创建"
+      cancel-text="取消"
+      :mask-closable="false"
+      :ok-button-props="{ disabled: creating.name.trim() === '' }"
+      @update:open="v => { if (!v) closeCreate() }"
+      @ok="submitCreate"
+      @cancel="closeCreate"
+    >
+      <a-input
+        ref="createInput"
+        v-model:value="creating.name"
+        :placeholder="creating.kind === 'dir' ? '文件夹名' : '文件名'"
+        @press-enter="submitCreate"
+      />
+    </a-modal>
+
+    <a-modal
       :open="renaming.open"
+      :z-index="MODAL_Z"
       :title="`重命名${side === 'local' ? '（本机）' : '（远端）'}`"
       ok-text="确定"
       cancel-text="取消"
@@ -646,6 +722,7 @@ function onRemoveCancel(): void {
 
     <a-modal
       :open="removeOpen"
+      :z-index="MODAL_Z"
       title="删除"
       ok-text="删除"
       cancel-text="取消"
@@ -662,6 +739,7 @@ function onRemoveCancel(): void {
 
     <a-modal
       :open="chmodOpen"
+      :z-index="MODAL_Z"
       :title="`权限（${single?.name ?? ''}）`"
       ok-text="应用"
       cancel-text="取消"
