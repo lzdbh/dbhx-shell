@@ -92,9 +92,11 @@ export async function startEventBridge(askScope: AskScope = 'main'): Promise<() 
     events.tunnelFailed.listen(({ payload }) => {
       message.error(`端口转发没能启动：${payload.message}`)
     }),
-    // vault 的变更可能来自别的窗口或后端导入，计数本身就要显示在侧栏，直接重取
+    // vault 的变更可能来自别的窗口或后端导入，计数本身就要显示在侧栏，直接重取；
+    // MCP 权限页的主机授权列表也是从 vault 投影的，一并刷新，免得新主机要重启才出现
     events.vaultChanged.listen(() => {
       void hosts.refresh()
+      void mcp.refresh()
     }),
     // 下载进度只可能来自 `update_install`；终态走事件是因为 Windows 上命令永不返回
     events.updateProgress.listen(({ payload }) => {
