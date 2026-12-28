@@ -3,7 +3,7 @@
 一个 Rust + Tauri v2 写的 SSH / SFTP 客户端：主机树、多标签终端、分屏与宫格、双栏文件面板、
 本机加密的凭据库，以及可选的「主机列表云端同步」（GitHub Gist / Gitee 代码片段，密文上传）。
 
-版本 `0.6.1`，日常在 Windows x64 上使用；安装包由 CI 产出（见下文 `release.yml`），Windows 包支持应用内更新，macOS 包未签名、未公证。
+版本 `0.7.0`，日常在 Windows x64 上使用；安装包由 CI 产出（见下文 `release.yml`），Windows 包支持应用内更新，macOS 包未签名、未公证。
 
 ## 能做什么
 
@@ -114,9 +114,10 @@ frontend/        Vue 3 + Pinia + AntDV 4.2 + xterm
 **怎么开**
 1. 设置 → MCP：打开「启用 MCP 服务」，选全局权限档位，在「主机授权」里逐个开通主机。
 2. 从「客户端配置」复制对应客户端的 JSON 片段，加入该客户端配置并重启客户端。
-   片段里的命令是当前 `dbhx-shell` 可执行文件路径 + `mcp` 参数：客户端拉起的是同 exe 的
-   stdio 桥接进程（`dbhx-shell mcp`），它只把 stdio 字节中继到主进程的本地端点
-   （Windows 命名管道 / Unix socket，**不监听 TCP 端口**）；主进程没运行时按设置自动拉起。
+   片段里的命令是随应用安装的 `dbhx-mcp-adapter` 适配器（Node + 官方 TypeScript MCP SDK，
+   打包为单文件 sidecar）：它通过本地端点（Windows 命名管道 / Unix socket，**不监听 TCP 端口**）
+   调用主进程的内部 Tool RPC；主进程没运行时按设置自动拉起。**从 0.6.x 升级需重新复制一次配置**
+   （旧的 `dbhx-shell mcp` 同 exe 桥接已移除）。
 
 **权限模型**（存在 `mcp.json`，本机私有，不同步）
 - 全局三档：**只读**（发现 + 读文件）/ **读写**（写入允许，危险操作在应用内弹窗确认）/
@@ -147,7 +148,8 @@ frontend/        Vue 3 + Pinia + AntDV 4.2 + xterm
 ## 开发
 
 前置：Rust ≥ 1.89（`rust-version`）、Node ≥ 22（CI 用 22）、pnpm 11.18.0
-（与 CI 对齐，pnpm 10→11 改过构建脚本审批语义）。
+（与 CI 对齐，pnpm 10→11 改过构建脚本审批语义）；MCP 适配器（`mcp/`）用 Bun 1.5.0
+构建与测试（`bun.lock` 随仓库）。
 
 ```bash
 pnpm install          # 仓库根；pnpm-workspace.yaml 里有 nodeLinker: hoisted，见下
@@ -181,6 +183,15 @@ WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222" ./node_modu
 cargo test --workspace --no-fail-fast
 (cd frontend && ../node_modules/.bin/vue-tsc --noEmit)
 ./node_modules/.bin/vitest run --root frontend
+```
+
+MCP 适配器（`mcp/`，独立 bun 包，`bun.lock` 随仓库）：
+
+```bash
+cd mcp && bun install --frozen-lockfile && bun run typecheck && bun test
+# release 用的 sidecar（本地验证可用）：
+bun build --compile --minify --target=bun-windows-x64 src/index.ts \
+  --outfile ../src-tauri/binaries/dbhx-mcp-adapter-x86_64-pc-windows-msvc.exe
 ```
 
 `frontend` 目录下没有 `tsconfig.app.json`，类型检查就是 `--noEmit` 一条。
@@ -284,13 +295,17 @@ build.rs 里编 C，交叉 arm64 直接崩），存储层不引 `rusqlite/bundle
 
 ## 状态
 
-`0.6.1`：修复新增、删除或编辑主机后，MCP 权限设置里的「主机授权」列表要重启应用才更新的问题；现在会跟随 vault 变更即时刷新。
+`0.7.0`：MCP 传输切换为 Node 适配器 `dbhx-mcp-adapter`（官方 TypeScript MCP SDK 处理协议 + 主进程
+内部 Tool RPC，bun compile 打成单文件 sidecar 随各平台安装包分发）；移除旧的同 exe `dbhx-shell mcp`
+桥接，升级后需重新复制客户端配置并重启客户端；不再发行 windows-arm64 版本。14 个工具、
+权限三档 + 主机级开通/覆盖、危险确认、sudo 合并口令弹窗、审计与 SFTP 读写等能力不变。
+此前 `0.6.1`：修复新增、删除或编辑主机后，MCP 权限设置里的「主机授权」列表要重启应用才更新的问题；现在会跟随 vault 变更即时刷新。
 此前 `0.6.0` 文件面板新建目录 / 空文件改为居中弹窗输入（打开时聚焦输入框并把窗口提到最前，
 回车创建、Esc 取消）；补齐文件操作快捷键：`F2` 重命名、`Delete` 删除、`Ctrl+Shift+N` 新建文件夹、
 `Ctrl+Alt+N` 新建空文件、`Ctrl+Shift+C` 复制路径、`Ctrl+Shift+T` 传到对侧、`Alt+Enter` 权限（远端）、
 `F5` 刷新、`Alt+↑` / `Backspace` 上一级、`Enter` 打开、`Ctrl+A` 全选、`Esc` 取消选择，右键菜单同步标出键位。
 此前 `0.5.0` 新增内置 MCP 服务（给 Qoder / WorkBuddy / Trae / OpenCode 等本机 AI 工具用）：
-本机命名管道/Unix socket + 同 exe 的 stdio 桥接、应用未运行时自动拉起；全局三档权限与主机级
+本机命名管道/Unix socket + `dbhx-mcp-adapter` 适配器（Node + 官方 SDK）stdio、应用未运行时自动拉起；全局三档权限与主机级
 开通/覆盖；应用内危险操作确认弹窗与 sudo 合并口令弹窗；14 个工具（状态/主机/会话/exec/
 SFTP 读写增删改/上传下载）；审计日志。SFTP 文件读写与 SSH 有界 exec 同时落地。
 此前 0.4.2 修复上传冲突弹窗归属与置顶；0.4.1 为依赖安全更新（tauri-plugin-updater 2.14/zip 9、russh 0.65/rsa 0.10、
