@@ -17,22 +17,28 @@ jobs:
       - name: Install adapter deps
         working-directory: mcp
         run: bun install --frozen-lockfile
-      - name: Probe ldd / patchelf on bun arm64 binary
+      - name: Probe patchelf 0.18 vs 0.19.3 on bun arm64 binary
         run: |
           set -x
           bun build --compile --minify --target=bun-linux-arm64 mcp/src/index.ts --outfile /tmp/adapter
           chmod +x /tmp/adapter
-          file /tmp/adapter
-          ldd --version | head -1
-          echo "== ldd before =="
-          ldd /tmp/adapter; echo "LDD_BEFORE_EXIT=$?"
-          echo "== patchelf =="
+          echo "== system patchelf =="
           patchelf --version
-          patchelf --print-rpath /tmp/adapter; echo "PRINT_RPATH_EXIT=$?"
-          cp /tmp/adapter /tmp/adapter2
-          patchelf --set-rpath '$ORIGIN/../lib' /tmp/adapter2; echo "PATCHELF_EXIT=$?"
-          file /tmp/adapter2
-          echo "== ldd after patchelf =="
-          ldd /tmp/adapter2; echo "LDD_AFTER_EXIT=$?"
-          echo "== run adapter --version =="
-          /tmp/adapter2 --version; echo "RUN_EXIT=$?" || true
+          cp /tmp/adapter /tmp/a18
+          patchelf --set-rpath '$ORIGIN/../lib' /tmp/a18; echo "PATCHELF18_EXIT=$?"
+          echo "== ldd after 0.18 =="
+          ldd /tmp/a18 2>&1 | head -20 || true
+          ldd /tmp/a18 >/dev/null 2>&1; echo "LDD18_EXIT=$?"
+          echo "== download patchelf 0.19.3 =="
+          curl -sSL -o /tmp/patchelf.tar.gz https://github.com/NixOS/patchelf/releases/download/0.19.3/patchelf-0.19.3-aarch64.tar.gz
+          mkdir -p /tmp/pl && tar -xzf /tmp/patchelf.tar.gz -C /tmp/pl
+          find /tmp/pl -maxdepth 3 -type f -ls
+          PL=$(find /tmp/pl -type f -name patchelf | head -1)
+          "$PL" --version
+          cp /tmp/adapter /tmp/a19
+          "$PL" --set-rpath '$ORIGIN/../lib' /tmp/a19; echo "PATCHELF19_EXIT=$?"
+          echo "== ldd after 0.19.3 =="
+          ldd /tmp/a19 2>&1 | head -20 || true
+          ldd /tmp/a19 >/dev/null 2>&1; echo "LDD19_EXIT=$?"
+          echo "== run patched adapter (no config, stdin EOF) =="
+          timeout 5 /tmp/a19 </dev/null; echo "RUN19_EXIT=$?"
