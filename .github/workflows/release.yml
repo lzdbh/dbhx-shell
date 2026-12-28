@@ -214,6 +214,22 @@ jobs:
           chmod +x src-tauri/binaries/dbhx-mcp-adapter-* 2>/dev/null || true
           ls -la src-tauri/binaries
 
+      # linuxdeploy 会对 AppDir/usr/bin 里的 sidecar 执行 patchelf --set-rpath；
+      # Ubuntu 24.04 自带的 patchelf 0.18.0 在 aarch64 上会把 bun 编译出的 arm64 可执行
+      # 改坏（ldd 退出码 1），android 等 arm runner 的 AppImage 打包因此失败。
+      # 实测 patchelf 0.19.3 正常；装到 /usr/local/bin 覆盖 PATH 里的 0.18。
+      - name: Install patchelf 0.19.3 for linuxdeploy sidecar fix
+        if: startsWith(matrix.target, 'x86_64-unknown-linux') || startsWith(matrix.target, 'aarch64-unknown-linux')
+        run: |
+          set -euo pipefail
+          arch=x86_64
+          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then arch=aarch64; fi
+          curl -sSL -o /tmp/patchelf.tar.gz "https://github.com/NixOS/patchelf/releases/download/0.19.3/patchelf-0.19.3-${arch}.tar.gz"
+          mkdir -p /tmp/patchelf && tar -xzf /tmp/patchelf.tar.gz -C /tmp/patchelf
+          sudo install -m 755 /tmp/patchelf/bin/patchelf /usr/local/bin/patchelf
+          patchelf --version
+          patchelf --version | grep -q '0\.19\.3'
+
       # 不用 tauri-action：它唯一的价值是把「打包 + 传 Release」包在一起，而 Release
       # 那半正是它吞报错的地方；打包本身只是一条 `tauri build`。
       # 调法是在 src-tauri 里直接跑根 node_modules 的 CLI，三个坑都踩过一遍才定下来：
