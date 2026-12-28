@@ -71,7 +71,6 @@ const linuxArm64 = pick('Linux aarch64', [/[_-]aarch64\.AppImage$/, /[_-]arm64\.
 
 const missing = [
   ['Windows x64', winX64],
-  ['Windows arm64', winArm64],
   ['macOS universal', mac],
   ['Linux x86_64', linuxX64],
   ['Linux aarch64', linuxArm64],
@@ -91,12 +90,13 @@ function entry(file) {
 
 const platforms = {
   'windows-x86_64': entry(winX64),
-  'windows-aarch64': entry(winArm64),
   'darwin-x86_64': entry(mac),
   'darwin-aarch64': entry(mac),
   'linux-x86_64': entry(linuxX64),
   'linux-aarch64': entry(linuxArm64),
 }
+// 0.7.0 起不再发行 windows-arm64；有产物时仍兼容收录
+if (winArm64) platforms['windows-aarch64'] = entry(winArm64)
 
 const latest = {
   version: args.version.replace(/^v/, ''),
