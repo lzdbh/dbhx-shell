@@ -1,0 +1,38 @@
+name: probe-linux-arm
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+      - name: Install adapter deps
+        working-directory: mcp
+        run: bun install --frozen-lockfile
+      - name: Probe ldd / patchelf on bun arm64 binary
+        run: |
+          set -x
+          bun build --compile --minify --target=bun-linux-arm64 mcp/src/index.ts --outfile /tmp/adapter
+          chmod +x /tmp/adapter
+          file /tmp/adapter
+          ldd --version | head -1
+          echo "== ldd before =="
+          ldd /tmp/adapter; echo "LDD_BEFORE_EXIT=$?"
+          echo "== patchelf =="
+          patchelf --version
+          patchelf --print-rpath /tmp/adapter; echo "PRINT_RPATH_EXIT=$?"
+          cp /tmp/adapter /tmp/adapter2
+          patchelf --set-rpath '$ORIGIN/../lib' /tmp/adapter2; echo "PATCHELF_EXIT=$?"
+          file /tmp/adapter2
+          echo "== ldd after patchelf =="
+          ldd /tmp/adapter2; echo "LDD_AFTER_EXIT=$?"
+          echo "== run adapter --version =="
+          /tmp/adapter2 --version; echo "RUN_EXIT=$?" || true
