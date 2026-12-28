@@ -1,20 +1,20 @@
 //! MCP 服务：把 dbhx shell 的会话 / SFTP / vault 能力以 MCP 工具形式提供给本机 AI 工具。
 //!
-//! 进程模型（方案 A）：
-//! - 真正的 MCP 协议与工具执行都在主进程（本模块 + `server`/`protocol`/`tools`）；
-//! - `dbhx-shell.exe mcp`（[`bridge`]）是一个只做 stdin ↔ 本地管道/Socket 字节中继的
-//!   同 exe 进程，客户端（Qoder / WorkBuddy / Trae / OpenCode 等）通过 stdio 拉起它；
+//! 进程模型（方案 B）：
+//! - 真正的 MCP 协议（initialize / 版本协商 / 通知）由随应用安装的 Node 适配器
+//!   `dbhx-mcp-adapter`（官方 TypeScript SDK）承担，客户端通过 stdio 拉起它；
+//! - 主进程只暴露最小内部 Tool RPC（本模块 + `server`/`rpc`/`tools`）：`ping` /
+//!   `tools/list` / `tools/call`，工具目录、权限、审计、确认弹窗与 sudo 提权仍全部在 Rust；
 //! - 本地端点只开命名管道（Windows）或 Unix socket（mac/Linux），**不监听 TCP 端口**，
-//!   握手用 `mcp.json` 里的随机令牌校验。
+//!   握手用 `mcp.json` 里的随机令牌校验；适配器连不上时按配置自动拉起主程序。
 //!
 //! 权限模型：全局三档（只读 / 读写·危险询问 / 完全控制）+ 主机级开通与覆盖，
 //! 存在本机 `mcp.json`（不进 vault、不云同步）。未开通主机的一切工具调用直接拒绝，
 //! `dbhx_hosts_list` 也只返回已开通主机。
 
 pub mod audit;
-pub mod bridge;
 pub mod config;
-pub mod protocol;
+pub mod rpc;
 pub mod server;
 pub mod tools;
 
@@ -36,7 +36,7 @@ use config::{HostMcpMode, McpConfig, McpMode};
 /// 危险操作在应用内等待用户确认的上限。
 pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// MCP 客户端身份（来自 MCP `initialize` 的 clientInfo，或 bridge 的默认值）。
+/// MCP 客户端身份（来自适配器转发的 MCP `initialize` clientInfo，或默认值）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClientIdentity {
     pub name: String,
@@ -387,11 +387,9 @@ impl McpService {
         Ok(())
     }
 
-    /// 生成某个客户端的 MCP 配置片段。
+    /// 生成某个客户端的 MCP 配置片段：命令指向随应用安装的 `dbhx-mcp-adapter` 适配器。
     pub fn snippet(&self, client: &str) -> McpSnippet {
-        let exe = std::env::current_exe()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|_| "dbhx-shell".into());
+        let adapter = adapter_path();
         let key = client.trim().to_lowercase();
         let (label, config_json) = match key.as_str() {
             "opencode" => {
@@ -399,7 +397,7 @@ impl McpService {
                     "mcp": {
                         "dbhx-shell": {
                             "type": "local",
-                            "command": [exe, "mcp"],
+                            "command": [adapter],
                             "enabled": true
                         }
                     }
@@ -409,12 +407,12 @@ impl McpService {
                     serde_json::to_string_pretty(&value).unwrap_or_default(),
                 )
             }
-            "qoder" | "workbuddy" | "trae" | "generic" | "" => {
+            _ => {
                 let value = serde_json::json!({
                     "mcpServers": {
                         "dbhx-shell": {
-                            "command": exe,
-                            "args": ["mcp"]
+                            "command": adapter,
+                            "args": []
                         }
                     }
                 });
@@ -429,30 +427,37 @@ impl McpService {
                     serde_json::to_string_pretty(&value).unwrap_or_default(),
                 )
             }
-            _ => {
-                let value = serde_json::json!({
-                    "mcpServers": {
-                        "dbhx-shell": {
-                            "command": exe,
-                            "args": ["mcp"]
-                        }
-                    }
-                });
-                (
-                    "通用（mcpServers）",
-                    serde_json::to_string_pretty(&value).unwrap_or_default(),
-                )
-            }
         };
         McpSnippet {
             client: key,
             label: label.to_string(),
-            command: exe,
-            args: vec!["mcp".into()],
+            command: adapter,
+            args: Vec::new(),
             config_json,
-            note: "先在 dbhx shell 设置 → MCP 中开启服务并为目标主机开通权限；把配置加入对应客户端后重启该客户端。令牌由桥接进程从本机 mcp.json 读取，不写在配置里。".into(),
+            note: "先在 dbhx shell 设置 → MCP 中开启服务并为目标主机开通权限；把配置加入对应客户端后重启该客户端。命令指向随应用安装的 dbhx-mcp-adapter 适配器；从 0.6.x 升级的用户需要重新复制一次配置。令牌由适配器从本机 mcp.json 读取，不写在配置里。".into(),
         }
     }
+}
+
+/// 适配器可执行文件路径：与主程序同目录（Tauri sidecar 打包时放在一起）；
+/// dev 环境可用 `DBHX_MCP_ADAPTER` 覆盖为 `bun mcp/src/index.ts` 的启动命令不受支持，
+/// 因此开发验收请先编译适配器到 target/debug 或直接运行适配器源码。
+fn adapter_path() -> String {
+    let name = if cfg!(windows) {
+        "dbhx-mcp-adapter.exe"
+    } else {
+        "dbhx-mcp-adapter"
+    };
+    if let Ok(over) = std::env::var("DBHX_MCP_ADAPTER") {
+        if !over.trim().is_empty() {
+            return over;
+        }
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|dir| dir.join(name)))
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| name.to_string())
 }
 
 fn host_view(cfg: &McpConfig, host: HostInfo) -> McpHostView {

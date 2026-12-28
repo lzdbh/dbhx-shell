@@ -1,7 +1,7 @@
 name: ci
 
-# M0 的硬要求是跨平台 x64 + arm64，所以矩阵必须在 CI 里就把 6 个 target 都过一遍
-# cargo check，而不是等 M1 引入 russh/portable-pty 后才发现某个平台编不过。
+# 跨平台矩阵要在 CI 里把目标 target 都过一遍 cargo check，而不是等引入依赖后
+# 才发现某个平台编不过。Windows 只发行 x64（arm64 已不再支持）。
 # `cargo check` 不做链接，但**不等于跨 target 不需要工具链**：tree 里只要有
 # build script 会去 pkg-config 找目标平台的 C 库（glib-sys / gtk-sys 就是），
 # 交叉就得有 sysroot，否则 check 直接红。aarch64-linux 因此跑在原生 arm64
@@ -26,8 +26,6 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-          - os: windows-latest
-            target: aarch64-pc-windows-msvc
           - os: macos-latest          # Apple Silicon，原生 arm64
             target: aarch64-apple-darwin
           - os: macos-latest
@@ -132,6 +130,24 @@ jobs:
       # bindings.ts 是提交进仓库的生成物：Rust 契约改了但忘了重生成，这里就红。
       - name: Fail on generated-binding drift
         run: git diff --exit-code -- frontend/src/lib/ipc/bindings.ts
+
+  mcp-adapter:
+    name: mcp adapter (typecheck + test)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+      - name: Install
+        working-directory: mcp
+        run: bun install --frozen-lockfile
+      - name: Typecheck
+        working-directory: mcp
+        run: bun run typecheck
+      - name: Test
+        working-directory: mcp
+        run: bun test
 
   frontend:
     name: frontend build

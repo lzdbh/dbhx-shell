@@ -1,5 +1,6 @@
 {
   "bundle": {
+    "externalBin": ["binaries/dbhx-mcp-adapter"],
     "createUpdaterArtifacts": true
   }
 }

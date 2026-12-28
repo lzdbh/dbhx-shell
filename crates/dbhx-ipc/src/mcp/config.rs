@@ -1,8 +1,8 @@
 //! MCP 本机配置与权限模型。
 //!
 //! 配置文件落在本机数据目录的 `mcp.json`，**不进 vault、不参与云同步**：授权是
-//! 本机安全策略，把 A 机的开通状态带到 B 机不合适。bridge 进程（同 exe 的 `mcp`
-//! 模式）与主进程共用 [`data_dir`] 的路径规则，不依赖 Tauri 的路径解析。
+//! 本机安全策略，把 A 机的开通状态带到 B 机不合适。适配器进程（`dbhx-mcp-adapter`）
+//! 与主进程共用 [`data_dir`] 的路径规则，不依赖 Tauri 的路径解析。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -167,7 +167,7 @@ pub fn token_eq(a: &str, b: &str) -> bool {
 
 /// MCP 配置文件、审计日志与 Unix socket 的根目录。
 ///
-/// 与 README 的数据目录表一致；bridge 进程无法使用 Tauri 的路径 API，必须在这里
+/// 与 README 的数据目录表一致；适配器进程无法使用 Tauri 的路径 API，必须在这里
 /// 与主进程共用同一套规则。`DBHX_MCP_DATA_DIR` 供测试/隔离使用。
 pub fn data_dir() -> PathBuf {
     if let Ok(over) = std::env::var("DBHX_MCP_DATA_DIR") {
@@ -226,19 +226,25 @@ pub fn audit_path(dir: &Path) -> PathBuf {
     dir.join("logs").join("mcp-audit.jsonl")
 }
 
-/// 跨进程本地端点：Windows 命名管道（名字带数据目录指纹，隔离测试/多配置），
+fn endpoint_override() -> Option<String> {
+    std::env::var("DBHX_MCP_ENDPOINT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// 跨进程本地端点：Windows 命名管道（固定名，可用 `DBHX_MCP_ENDPOINT` 覆盖供测试/隔离），
 /// Unix 数据目录下的 socket 文件（目录 0700、文件 0600）。
 #[cfg(windows)]
 pub fn pipe_name() -> String {
-    format!(
-        r"\\.\pipe\dbhx-shell-mcp-{:016x}",
-        fnv1a(&data_dir().display().to_string())
-    )
+    endpoint_override().unwrap_or_else(|| r"\\.\pipe\dbhx-shell-mcp".to_string())
 }
 
 #[cfg(unix)]
 pub fn socket_path() -> PathBuf {
-    data_dir().join("mcp.sock")
+    endpoint_override()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| data_dir().join("mcp.sock"))
 }
 
 pub fn endpoint_label() -> String {
@@ -250,16 +256,6 @@ pub fn endpoint_label() -> String {
     {
         socket_path().display().to_string()
     }
-}
-
-#[cfg(windows)]
-fn fnv1a(text: &str) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for b in text.as_bytes() {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
 }
 
 #[cfg(test)]
