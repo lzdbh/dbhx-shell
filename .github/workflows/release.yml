@@ -192,13 +192,15 @@ jobs:
                 --outfile src-tauri/binaries/dbhx-mcp-adapter-x86_64-pc-windows-msvc.exe
               ;;
             universal-apple-darwin)
+              # tauri-build 在 universal 构建里按 slice triple 找 sidecar，必须两架构 thin 各一份；
+              # 最终 universal 打包再用 lipo 合并版。
               bun build --compile --minify --target=bun-darwin-x64 mcp/src/index.ts \
-                --outfile src-tauri/binaries/.adapter-x64
+                --outfile src-tauri/binaries/dbhx-mcp-adapter-x86_64-apple-darwin
               bun build --compile --minify --target=bun-darwin-arm64 mcp/src/index.ts \
-                --outfile src-tauri/binaries/.adapter-arm64
-              lipo -create src-tauri/binaries/.adapter-x64 src-tauri/binaries/.adapter-arm64 \
+                --outfile src-tauri/binaries/dbhx-mcp-adapter-aarch64-apple-darwin
+              lipo -create src-tauri/binaries/dbhx-mcp-adapter-x86_64-apple-darwin \
+                src-tauri/binaries/dbhx-mcp-adapter-aarch64-apple-darwin \
                 -output src-tauri/binaries/dbhx-mcp-adapter-universal-apple-darwin
-              rm -f src-tauri/binaries/.adapter-x64 src-tauri/binaries/.adapter-arm64
               ;;
             x86_64-unknown-linux-gnu)
               bun build --compile --minify --target=bun-linux-x64 mcp/src/index.ts \
@@ -227,6 +229,8 @@ jobs:
           curl -sSL -o /tmp/patchelf.tar.gz "https://github.com/NixOS/patchelf/releases/download/0.19.3/patchelf-0.19.3-${arch}.tar.gz"
           mkdir -p /tmp/patchelf && tar -xzf /tmp/patchelf.tar.gz -C /tmp/patchelf
           sudo install -m 755 /tmp/patchelf/bin/patchelf /usr/local/bin/patchelf
+          # linuxdeploy 优先用它自己 AppImage 里内置的 patchelf，必须用 PATCHELF 环境变量覆盖
+          echo "PATCHELF=/usr/local/bin/patchelf" >> "$GITHUB_ENV"
           patchelf --version
           patchelf --version | grep -q '0\.19\.3'
 
