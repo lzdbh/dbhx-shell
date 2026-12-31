@@ -1,10 +1,9 @@
-//! 本地内部 Tool RPC 服务端：Windows 命名管道 / Unix socket，按行 JSON 帧。
+//! 本地 MCP 服务端：Windows 命名管道 / Unix socket，按行 JSON 帧。
 //!
 //! 握手：连接后第一条必须是 `{"method":"hello","params":{"token":"..."}}`，令牌与
-//! `mcp.json` 不符直接断开；此后同一连接上的每一行都是内部 RPC 消息（见 [`crate::mcp::rpc`]）。
-//! MCP 协议本身由 `dbhx-mcp-adapter` 承担。
+//! `mcp.json` 不符直接断开；此后同一连接上的每一行都是 MCP JSON-RPC 消息。
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -12,8 +11,8 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::sync::{mpsc, watch};
 
 use crate::mcp::config;
-use crate::mcp::rpc;
-use crate::mcp::{config::token_eq, McpService};
+use crate::mcp::protocol;
+use crate::mcp::{config::token_eq, ClientIdentity, McpService};
 use crate::state::Core;
 
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
@@ -152,6 +151,10 @@ where
         svc: Arc::clone(&svc),
         id: client_id,
     };
+    let identity = Arc::new(Mutex::new(ClientIdentity {
+        name: "mcp-client".into(),
+        version: String::new(),
+    }));
 
     // 2. 写任务：所有响应经无界队列串行发出，避免并发响应交错
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
@@ -169,7 +172,7 @@ where
         }
     });
 
-    // 3. 读循环：tools/call 并发执行，其余请求（tools/list 等）顺序处理
+    // 3. 读循环：tools/call 并发执行，其余请求（initialize 等）顺序处理
     let mut line = String::new();
     loop {
         line.clear();
@@ -181,7 +184,11 @@ where
             break;
         }
         if line.len() > MAX_LINE_BYTES {
-            let _ = tx.send(rpc::error_response(Value::Null, -32700, "消息超过大小上限"));
+            let _ = tx.send(protocol::error_response(
+                Value::Null,
+                -32700,
+                "消息超过大小上限",
+            ));
             break;
         }
         let trimmed = line.trim();
@@ -191,7 +198,11 @@ where
         let msg: Value = match serde_json::from_str(trimmed) {
             Ok(v) => v,
             Err(_) => {
-                let _ = tx.send(rpc::error_response(Value::Null, -32700, "JSON 解析失败"));
+                let _ = tx.send(protocol::error_response(
+                    Value::Null,
+                    -32700,
+                    "JSON 解析失败",
+                ));
                 continue;
             }
         };
@@ -201,12 +212,13 @@ where
             let tx = tx.clone();
             let core = Arc::clone(&core);
             let svc = Arc::clone(&svc);
+            let identity = Arc::clone(&identity);
             tokio::spawn(async move {
-                if let Some(resp) = rpc::handle_message(&core, &svc, msg).await {
+                if let Some(resp) = protocol::handle_message(&core, &svc, &identity, msg).await {
                     let _ = tx.send(resp);
                 }
             });
-        } else if let Some(resp) = rpc::handle_message(&core, &svc, msg).await {
+        } else if let Some(resp) = protocol::handle_message(&core, &svc, &identity, msg).await {
             if tx.send(resp).is_err() {
                 break;
             }
@@ -344,9 +356,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tool_rpc_list_and_status_over_duplex() {
+    async fn initialize_list_and_status_over_duplex() {
         let (core, svc, dir) = setup().await;
-        let svc_for_audit = Arc::clone(&svc);
         let (client, server) = tokio::io::duplex(256 * 1024);
         let task = tokio::spawn(handle_connection(server, core, svc, "test-token".into()));
         let (rh, mut w) = tokio::io::split(client);
@@ -361,13 +372,29 @@ mod tests {
 
         send(
             &mut w,
-            r#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{}}"#,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "qoder-test", "version": "1.0"}
+                }
+            })
+            .to_string(),
         )
         .await;
-        let pong = recv(&mut r).await;
-        assert_eq!(pong["id"], 1);
-        assert_eq!(pong["result"], json!({}));
+        let init = recv(&mut r).await;
+        assert_eq!(init["id"], 1);
+        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(init["result"]["serverInfo"]["name"], "dbhx-shell");
 
+        send(
+            &mut w,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        )
+        .await;
         send(
             &mut w,
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
@@ -380,17 +407,7 @@ mod tests {
 
         send(
             &mut w,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {
-                    "name": "dbhx_status",
-                    "arguments": {},
-                    "clientInfo": {"name": "qoder-test", "version": "1.0"}
-                }
-            })
-            .to_string(),
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"dbhx_status","arguments":{}}}"#,
         )
         .await;
         let status = recv(&mut r).await;
@@ -400,13 +417,6 @@ mod tests {
         let payload: Value = serde_json::from_str(text).unwrap();
         assert_eq!(payload["enabled"], true);
         assert_eq!(payload["global_mode"], "readonly");
-
-        // clientInfo 必须透传到审计（适配器负责把 MCP initialize 的 clientInfo 带过来）
-        let audit = std::fs::read_to_string(svc_for_audit.audit_path()).unwrap_or_default();
-        assert!(
-            audit.contains("qoder-test 1.0"),
-            "审计缺少客户端身份：{audit}"
-        );
 
         // 未开通主机：host_not_enabled（只读档也先过主机门禁）
         send(

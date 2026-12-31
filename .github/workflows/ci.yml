@@ -1,11 +1,10 @@
 name: ci
 
-# 跨平台矩阵要在 CI 里把目标 target 都过一遍 cargo check，而不是等引入依赖后
-# 才发现某个平台编不过。Windows 只发行 x64（arm64 已不再支持）。
+# 0.7.1 起只构建/发布 x64（Windows x64、macOS x64、Linux x86_64），不再构建任何 arm64 版本；
+# 矩阵保留 3 个 x64 target 的 cargo check。
 # `cargo check` 不做链接，但**不等于跨 target 不需要工具链**：tree 里只要有
 # build script 会去 pkg-config 找目标平台的 C 库（glib-sys / gtk-sys 就是），
-# 交叉就得有 sysroot，否则 check 直接红。aarch64-linux 因此跑在原生 arm64
-# runner 上，和 release.yml 的打包矩阵同一个理由、同一块机器。
+# 交叉就得有 sysroot，否则 check 直接红。
 
 on:
   push:
@@ -26,16 +25,10 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-          - os: macos-latest          # Apple Silicon，原生 arm64
-            target: aarch64-apple-darwin
           - os: macos-latest
             target: x86_64-apple-darwin
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-          # 原生 arm64 runner：见文件头那段 —— 交叉 check 会卡在 glib-sys 的
-          # pkg-config 上，装 sysroot 远比换块机器贵。
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
 
     steps:
       - uses: actions/checkout@v5
@@ -48,8 +41,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev build-essential curl wget file \
-            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
-            gcc-aarch64-linux-gnu
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
         env:
           DEBIAN_FRONTEND: noninteractive
 
@@ -130,24 +122,6 @@ jobs:
       # bindings.ts 是提交进仓库的生成物：Rust 契约改了但忘了重生成，这里就红。
       - name: Fail on generated-binding drift
         run: git diff --exit-code -- frontend/src/lib/ipc/bindings.ts
-
-  mcp-adapter:
-    name: mcp adapter (typecheck + test)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.5.0"
-      - name: Install
-        working-directory: mcp
-        run: bun install --frozen-lockfile
-      - name: Typecheck
-        working-directory: mcp
-        run: bun run typecheck
-      - name: Test
-        working-directory: mcp
-        run: bun test
 
   frontend:
     name: frontend build

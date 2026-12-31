@@ -170,7 +170,7 @@ onMounted(async () => {
               自动拉起应用
             </div>
             <div class="row-hint">
-              AI 工具调用时若 dbhx shell 未运行，适配器会自动启动应用并等待本地端点就绪
+              AI 工具调用时若 dbhx shell 未运行，桥接进程会自动启动应用并等待本地端点就绪
             </div>
           </div>
           <div class="row-ctl">
@@ -279,7 +279,7 @@ onMounted(async () => {
       <div class="row">
         <div class="row-main">
           <div class="row-hint">
-            把配置加入对应客户端并重启客户端；命令指向随应用安装的 <code>dbhx-mcp-adapter</code> 适配器（Node MCP 适配器），令牌由适配器从本机 mcp.json 读取。
+            把配置加入对应客户端并重启客户端；命令指向当前 dbhx-shell 可执行文件的绝对路径，以 <code>mcp</code> 参数启动 stdio 桥接进程。
           </div>
         </div>
       </div>

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // 由 release 产物生成 Tauri updater 的 latest.json。
 //
-// 平台键与 Tauri 的默认 `$target-$arch` 对齐；macOS 的 universal 包同时挂到
-// darwin-x86_64 与 darwin-aarch64 两个键上。签名直接读 `.sig` 文件内容，
+// 平台键与 Tauri 的默认 `$target-$arch` 对齐；macOS 只发布 x86_64 包，同时挂到
+// darwin-x86_64 与 darwin-aarch64 两个键上（Apple Silicon 走 Rosetta 运行同一份包）。
+// 签名直接读 `.sig` 文件内容，
 // 不是路径——updater 只认签名正文。
 //
 // 用法：
@@ -63,17 +64,14 @@ function pick(label, patterns) {
 }
 
 const winX64 = pick('Windows x64', [/[_-]x64-setup\.exe$/, /[_-]x86_64-setup\.exe$/])
-const winArm64 = pick('Windows arm64', [/[_-]arm64-setup\.exe$/, /[_-]aarch64-setup\.exe$/])
-const mac = pick('macOS', [/\.app\.tar\.gz$/])
+const mac = pick('macOS x64', [/\.app\.tar\.gz$/])
 // v2 模式的 updater 直接复用 AppImage 本体（v1Compatible 才是 .AppImage.tar.gz）
 const linuxX64 = pick('Linux x86_64', [/[_-]amd64\.AppImage$/, /[_-]x86_64\.AppImage$/])
-const linuxArm64 = pick('Linux aarch64', [/[_-]aarch64\.AppImage$/, /[_-]arm64\.AppImage$/])
 
 const missing = [
   ['Windows x64', winX64],
-  ['macOS universal', mac],
+  ['macOS x64', mac],
   ['Linux x86_64', linuxX64],
-  ['Linux aarch64', linuxArm64],
 ].filter(([, f]) => f === null)
 if (missing.length > 0) {
   fail(`缺少以下平台的更新包：${missing.map(([label]) => label).join('、')}`)
@@ -90,13 +88,11 @@ function entry(file) {
 
 const platforms = {
   'windows-x86_64': entry(winX64),
+  // macOS 只发布 x86_64 包；Apple Silicon 通过 Rosetta 运行同一份包，故两个键都指向它
   'darwin-x86_64': entry(mac),
   'darwin-aarch64': entry(mac),
   'linux-x86_64': entry(linuxX64),
-  'linux-aarch64': entry(linuxArm64),
 }
-// 0.7.0 起不再发行 windows-arm64；有产物时仍兼容收录
-if (winArm64) platforms['windows-aarch64'] = entry(winArm64)
 
 const latest = {
   version: args.version.replace(/^v/, ''),

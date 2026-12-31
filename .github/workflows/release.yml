@@ -1,9 +1,9 @@
 name: release
 
 # 打 tag（或手动指定 tag）即触发多端产物构建，并由 release job 汇总到一个 GitHub Release。
-# 平台矩阵与 ci.yml 的 cargo check 矩阵对齐：Windows x64、macOS universal、
-# Linux x86_64/aarch64（不再发行 windows-arm64）。MCP 适配器随包以 sidecar 形式分发：
-# 每个平台用 bun compile 生成 dbhx-mcp-adapter 单文件可执行，mac universal 用两 slice + lipo。
+# 0.7.1 起只构建/发布 x64（Windows x64、macOS x64、Linux x86_64），不再构建任何 arm64 版本；
+# 平台矩阵与 ci.yml 的 cargo check 矩阵对齐，共 3 个目标。
+# macOS 产物为 x86_64（Intel 原生产物，Apple Silicon 走 Rosetta）。
 #
 # 为什么不走 tauri-action：它会吞掉底层报错，只留一句 "Release not found or created"
 # （同一份 permissions 下用 curl/gh 建 Release 是通的，见 token-probe 那一轮的结论），
@@ -31,8 +31,6 @@ env:
   CARGO_TERM_COLOR: always
   NODE_VERSION: "22"
   PNPM_VERSION: "11.18.0"
-  # MCP 适配器（mcp/）的 bun 版本；与 mcp/package.json / bun.lock 对齐，别随手升级
-  BUN_VERSION: "1.5.0"
   # artifact 只收 bundle 目录：target 会随 CARGO_TARGET_DIR 落在根或 src-tauri 下，
   # 所以写成不限前缀的递归模式。哪些文件真进 Release 由 release job 的 find 白名单决定
   # （.app/.tar.xz 这些中间产物不收），这里不收窄，免得某个平台一条模式都不匹配
@@ -98,23 +96,14 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             rust_targets: x86_64-pc-windows-msvc
-          # universal-apple-darwin 一次产出含 x86_64 + aarch64 两个切片的 .dmg/.app，
-          # 比拆成两个 job 再合并 dmg 省事，且 mac 用户不需要知道自己该下哪个。
-          # 但它是 Tauri 的合成 triple，rustup 里没有，所以装的是两个真 slice target。
-          - label: macos-universal
+          - label: macos-x64
             os: macos-latest
-            target: universal-apple-darwin
-            rust_targets: x86_64-apple-darwin,aarch64-apple-darwin
+            target: x86_64-apple-darwin
+            rust_targets: x86_64-apple-darwin
           - label: linux-x86_64
             os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             rust_targets: x86_64-unknown-linux-gnu
-          # aarch64 用原生 arm64 runner：Debian/Ubuntu 没有 libwebkit2gtk-4.1-dev 的
-          # arm64 交叉包，交叉打包在 x64 runner 上装不出依赖。
-          - label: linux-aarch64
-            os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            rust_targets: aarch64-unknown-linux-gnu
 
     steps:
       - uses: actions/checkout@v5
@@ -122,18 +111,6 @@ jobs:
       - name: Install Linux system deps (x86_64)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev build-essential curl wget file \
-            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
-            rpm patchelf
-        env:
-          DEBIAN_FRONTEND: noninteractive
-
-      - name: Install Linux system deps (aarch64)
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          # ubuntu-24.04-arm 的原生架构就是 arm64，直接装本包，不需要 dpkg --add-architecture
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev build-essential curl wget file \
@@ -171,68 +148,6 @@ jobs:
         run: |
           mkdir -p "$BUILD_LOG_DIR"
           pnpm --filter frontend build 2>&1 | tee "$BUILD_LOG_DIR/frontend.log"
-
-      # MCP 适配器（Node + 官方 TS SDK）用 bun compile 打成单文件 sidecar；
-      # 文件名必须带目标 triple 后缀，Tauri externalBin 才认。
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-
-      - name: Install MCP adapter deps
-        working-directory: mcp
-        run: bun install --frozen-lockfile
-
-      - name: Build MCP adapter sidecar
-        run: |
-          set -euo pipefail
-          mkdir -p src-tauri/binaries
-          case "${{ matrix.target }}" in
-            x86_64-pc-windows-msvc)
-              bun build --compile --minify --target=bun-windows-x64 mcp/src/index.ts \
-                --outfile src-tauri/binaries/dbhx-mcp-adapter-x86_64-pc-windows-msvc.exe
-              ;;
-            universal-apple-darwin)
-              # tauri-build 在 universal 构建里按 slice triple 找 sidecar，必须两架构 thin 各一份；
-              # 最终 universal 打包再用 lipo 合并版。
-              bun build --compile --minify --target=bun-darwin-x64 mcp/src/index.ts \
-                --outfile src-tauri/binaries/dbhx-mcp-adapter-x86_64-apple-darwin
-              bun build --compile --minify --target=bun-darwin-arm64 mcp/src/index.ts \
-                --outfile src-tauri/binaries/dbhx-mcp-adapter-aarch64-apple-darwin
-              lipo -create src-tauri/binaries/dbhx-mcp-adapter-x86_64-apple-darwin \
-                src-tauri/binaries/dbhx-mcp-adapter-aarch64-apple-darwin \
-                -output src-tauri/binaries/dbhx-mcp-adapter-universal-apple-darwin
-              ;;
-            x86_64-unknown-linux-gnu)
-              bun build --compile --minify --target=bun-linux-x64 mcp/src/index.ts \
-                --outfile src-tauri/binaries/dbhx-mcp-adapter-x86_64-unknown-linux-gnu
-              ;;
-            aarch64-unknown-linux-gnu)
-              bun build --compile --minify --target=bun-linux-arm64 mcp/src/index.ts \
-                --outfile src-tauri/binaries/dbhx-mcp-adapter-aarch64-unknown-linux-gnu
-              ;;
-            *)
-              echo "unsupported target: ${{ matrix.target }}"; exit 1 ;;
-          esac
-          chmod +x src-tauri/binaries/dbhx-mcp-adapter-* 2>/dev/null || true
-          ls -la src-tauri/binaries
-
-      # linuxdeploy 会对 AppDir/usr/bin 里的 sidecar 执行 patchelf --set-rpath；
-      # Ubuntu 24.04 自带的 patchelf 0.18.0 在 aarch64 上会把 bun 编译出的 arm64 可执行
-      # 改坏（ldd 退出码 1），android 等 arm runner 的 AppImage 打包因此失败。
-      # 实测 patchelf 0.19.3 正常；装到 /usr/local/bin 覆盖 PATH 里的 0.18。
-      - name: Install patchelf 0.19.3 for linuxdeploy sidecar fix
-        if: startsWith(matrix.target, 'x86_64-unknown-linux') || startsWith(matrix.target, 'aarch64-unknown-linux')
-        run: |
-          set -euo pipefail
-          arch=x86_64
-          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then arch=aarch64; fi
-          curl -sSL -o /tmp/patchelf.tar.gz "https://github.com/NixOS/patchelf/releases/download/0.19.3/patchelf-0.19.3-${arch}.tar.gz"
-          mkdir -p /tmp/patchelf && tar -xzf /tmp/patchelf.tar.gz -C /tmp/patchelf
-          sudo install -m 755 /tmp/patchelf/bin/patchelf /usr/local/bin/patchelf
-          # linuxdeploy 优先用它自己 AppImage 里内置的 patchelf，必须用 PATCHELF 环境变量覆盖
-          echo "PATCHELF=/usr/local/bin/patchelf" >> "$GITHUB_ENV"
-          patchelf --version
-          patchelf --version | grep -q '0\.19\.3'
 
       # 不用 tauri-action：它唯一的价值是把「打包 + 传 Release」包在一起，而 Release
       # 那半正是它吞报错的地方；打包本身只是一条 `tauri build`。
